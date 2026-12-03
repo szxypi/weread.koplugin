@@ -287,15 +287,15 @@ local function frame(host,job,direction,index)
         combined=job.source_combined,
         location=NativePosition.capture(host.ui,job.from_xpointer),back=back,forward=forward}
 end
-local function remember_return(host,job,result,departing,book)
+local function remember_return(host,job,result,departing,book,expected)
     local arrival=describe_reader(host,job,result.native,result.combined)
     local stamp=arrival and Open.active_file_stamp(host,arrival.path)
     if not stamp or not Open.matches_opened_file(arrival.path,result.target_stamp)
+        or not Open.matches_opened_file(departing.path,job.source_stamp)
         or arrival.book_version~=job.book_version then return end
     local kind=job.snapshot.kind
     local archives=result.import_return_archives
-    if job.book_version==0 and (not archives or not Open.matches_opened_file(departing.path,job.source_stamp)
-        or not import_return_claims(book,job,departing,
+    if job.book_version==0 and (not archives or not import_return_claims(book,job,departing,
         {path=arrival.path,uid=result.target_uid})) then return end
     Return.remember(host,job.auth,job.owner,{book_id=job.book_id,version=job.book_version,catalog=job.catalog,
         catalog_kind=(kind=='native_sources' or kind=='download') and kind or 'regular',location=departing.location,
@@ -303,7 +303,7 @@ local function remember_return(host,job,result,departing,book)
             stamp=job.source_stamp,native=departing.native~=nil,combined=departing.combined,
             archive_sha256=archives and archives.source},
         arrival={path=arrival.path,uid=result.target_uid,file_id=arrival.file_id,sha256=result.target_sha256,
-            stamp=stamp,native=result.native~=nil,combined=result.combined,archive_sha256=archives and archives.target}})
+            stamp=stamp,native=result.native~=nil,combined=result.combined,archive_sha256=archives and archives.target}},expected)
 end
 local function open(host,job,result,book)
     local earlier=job.snapshot.previous_version
@@ -329,11 +329,16 @@ local function open(host,job,result,book)
     local remember=not earlier and job.direction~='back'
         and (job.book_version and job.book_version>0 or result.import_return_archives)
         and (job.native or job.book_version>=Identity.version(book.bookVersion)) and Open.active_file_stamp(host,job.path)
+    local previous=remember and (Return.read(host,job.book_id) or false)
     local consumed=job.return_snapshot
     if not consumed and job.direction=='back' then
         local raw=Return.read(host,job.book_id)
         local saved=Return.load(host,job,raw)
-        if saved and saved.origin.path==result.target_path and saved.origin.file_id==result.target_file_id then consumed=raw end
+        if saved and saved.origin.path==result.target_path and saved.origin.uid==result.target_uid
+            and saved.origin.file_id==result.target_file_id and saved.origin.sha256==result.target_sha256
+            and saved.location.xpointer==job.destination.location.xpointer
+            and Open.matches_opened_file(job.path,saved.arrival.stamp)
+            and Open.matches_opened_file(result.target_path,saved.origin.stamp) then consumed=raw end
     end
     local sync=host.progress_sync
     if sync and not job.native then
@@ -396,7 +401,7 @@ local function open(host,job,result,book)
         end
         if applied then
             History.restore(reader.link,job.destination,job.direction,departing,reader.link:getCurrentLocation())
-            if remember then remember_return(next_host,job,result,departing,target_book)
+            if remember then remember_return(next_host,job,result,departing,target_book,previous)
             elseif consumed then Return.consume(next_host,job.auth,job.owner,consumed) end
         end
         if resume then

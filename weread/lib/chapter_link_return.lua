@@ -1,9 +1,10 @@
--- The most recent offline Back destination for each of several books.
+-- The most recent verified chain of offline Back destinations per book.
 local Access=require('weread.lib.read_access')
 local Identity=require('weread.lib.book_file_identity')
 local M={}
 local KEY='chapter_link_return_v1'
 local MAX_BOOKS=16
+local MAX_HOPS=4
 
 local function revision(value)
     return type(value)=='number' and value>0 and value%1==0 and value<1e15
@@ -70,7 +71,7 @@ local function bound(host,scope,account)
         and host.settings:auth_scope_matches(scope)
 end
 
-local function record(scope,account,value)
+local function hop(scope,account,value)
     if type(scope)~='table' or type(value)~='table' or value.schema~=1 or not text(account,64)
         or value.account~=account or value.vid~=scope.vid or value.epoch~=scope.epoch
         or type(value.book_id)~='string' or not Access.display_book_id(value.book_id)
@@ -87,6 +88,47 @@ local function record(scope,account,value)
         or not origin.archive_sha256 or not arrival.archive_sha256) then return end
     return {schema=1,account=account,vid=scope.vid,epoch=scope.epoch,book_id=value.book_id,version=value.version,
         catalog=value.catalog,catalog_kind=kind,origin=origin,arrival=arrival,location=location,revision=value.revision}
+end
+
+local function same(left,right)
+    if type(left)~=type(right) then return false end
+    if type(left)~='table' then return left==right end
+    for key,value in pairs(left) do if not same(value,right[key]) then return false end end
+    for key in pairs(right) do if left[key]==nil then return false end end
+    return true
+end
+
+local function connected(newer,older)
+    local source,arrival=newer.origin,older.arrival
+    return newer.book_id==older.book_id and newer.version==older.version and newer.catalog==older.catalog
+        and newer.catalog_kind==older.catalog_kind and source.path==arrival.path and source.uid==arrival.uid
+        and source.file_id==arrival.file_id and source.sha256==arrival.sha256
+        and source.archive_sha256==arrival.archive_sha256 and source.native==arrival.native
+        and same(source.combined,arrival.combined)
+        -- KOReader can change ctime when touching the file's access time.
+        and source.stamp:match('^(.+):')==arrival.stamp:match('^(.+):')
+end
+
+local function record(scope,account,value)
+    local head=hop(scope,account,value)
+    if not head or value.previous==nil then return head end
+    local previous=value.previous
+    if type(previous)~='table' or #previous==0 or #previous>=MAX_HOPS then return end
+    local length,count=#previous,0
+    for index in pairs(previous) do
+        if type(index)~='number' or index%1~=0 or index<1 or index>length then return end
+        count=count+1
+    end
+    if count~=length then return end
+    local history,newer={},head
+    for index,item in ipairs(previous) do
+        local older=hop(scope,account,item)
+        if not older or item.previous~=nil or not connected(newer,older)
+            or older.revision and newer.revision and older.revision>=newer.revision then return end
+        history[index],newer=older,older
+    end
+    head.previous=history
+    return head
 end
 
 local function read(library)
@@ -146,12 +188,28 @@ local function change(host,scope,account,update)
     end
 end
 
-function M.remember(host,scope,account,value)
+function M.remember(host,scope,account,value,expected)
     value.schema,value.account,value.vid,value.epoch,value.revision=1,account,scope.vid,scope.epoch,nil
-    local saved=record(scope,account,value)
+    local saved=hop(scope,account,value)
     if not saved then return end
     return change(host,scope,account,function(books,next_revision)
         saved.revision=next_revision
+        saved.previous=nil
+        local original
+        for _,item in ipairs(books) do
+            if item.book_id==saved.book_id then original=item;break end
+        end
+        -- Only extend the history that this reader saw before switching files.
+        if expected~=nil and not same(original,expected or nil) then return end
+        local older=record(scope,account,original)
+        if older and connected(saved,older) then
+            local tail=older.previous
+            older.previous=nil
+            saved.previous={older}
+            for index=1,math.min(#(tail or {}),MAX_HOPS-2) do
+                saved.previous[index+1]=tail[index]
+            end
+        end
         local next_books={saved}
         for _,item in ipairs(books) do
             if #next_books==MAX_BOOKS then break end
@@ -164,14 +222,6 @@ function M.remember(host,scope,account,value)
     end)
 end
 
-local function same(left,right)
-    if type(left)~=type(right) then return false end
-    if type(left)~='table' then return left==right end
-    for key,value in pairs(left) do if not same(value,right[key]) then return false end end
-    for key in pairs(right) do if left[key]==nil then return false end end
-    return true
-end
-
 function M.current(host,raw)
     return same(raw,M.read(host,raw.book_id))
 end
@@ -179,12 +229,20 @@ end
 function M.consume(host,scope,account,raw)
     local previous=record(scope,account,raw)
     if not previous then return end
-    return change(host,scope,account,function(books)
+    return change(host,scope,account,function(books,next_revision)
         local next_books,removed={},false
         for _,item in ipairs(books) do
             if item.book_id==previous.book_id then
-                if not same(previous,record(scope,account,item)) then return end
+                local current=record(scope,account,item)
+                if not same(previous,current) then return end
                 removed=true
+                if current.previous then
+                    local latest,tail=current.previous[1],{}
+                    for index=2,#current.previous do tail[index-1]=current.previous[index] end
+                    latest.revision=next_revision
+                    latest.previous=#tail>0 and tail or nil
+                    next_books[#next_books+1]=latest
+                end
             else
                 next_books[#next_books+1]=item
             end
