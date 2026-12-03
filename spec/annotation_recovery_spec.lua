@@ -46,7 +46,7 @@ local function fixture(options)
             if options.save_failed then return false, "save_failed" end
             state.credentials = credentials; state.revision = revision + 1; state.pending = false; return true, state.revision
         end }
-    local settings = { data_dir = "/unused", get = function(_self, name, default)
+    local settings = { mock_endpoint = "http://127.0.0.1:8765", data_dir = "/unused", get = function(_self, name, default)
         if name == "cache" then return cache end
         if name == "api_key" then return "" end
         return default

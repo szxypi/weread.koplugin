@@ -63,7 +63,7 @@ local function fixture()
     local state={account='a',epoch=0,online=true,notices={},opened=0,stored=0,cancelled=0,valid=true,
         cookie='XXXsynthetic-import-cookie',renewals={},renewal_cancels=0}
     local auth={vid='900000',epoch=1}
-    local settings={get_auth_scope=function() return {vid=auth.vid,epoch=auth.epoch} end,
+    local settings={mock_endpoint="http://127.0.0.1:8765",get_auth_scope=function() return {vid=auth.vid,epoch=auth.epoch} end,
         auth_scope_matches=function(_self,scope) return state.valid and scope.vid==auth.vid and scope.epoch==auth.epoch end,
         get=function(_self,key,default)
             if key=='cookies' then return {wr_vid = auth.vid, wr_skey = state.cookie} end

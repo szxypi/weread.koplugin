@@ -64,7 +64,7 @@ local function fixture()
     local document={file='/synthetic.epub',page=1,identity='original-file'}
     local jobs={}
     local saved={book_id='900001',cached_chapters={['2']='/original.epub'}}
-    local host={settings={access={web={}},get=function(self,key,default) return key=='api_key' and (self.api_key or default) or default end,
+    local host={settings={mock_endpoint="http://127.0.0.1:8765",access={web={}},get=function(self,key,default) return key=='api_key' and (self.api_key or default) or default end,
         get_auth_scope=function(self) return {vid='900000',epoch=self.epoch or 1} end,
         get_book=function() return saved end,
         record_download=function(_self,id,book,change)

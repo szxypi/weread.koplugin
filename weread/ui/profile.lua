@@ -6,6 +6,7 @@ local AccountName = require("weread.lib.profile_account")
 local NetworkLink = require("weread.lib.network_link")
 local PluginUtil = require("weread.lib.plugin_util")
 local Scope = require("weread.ui.page_scope")
+local ServicePolicy = require("weread.lib.service_policy")
 local Popup = require("weread.ui.shelf_popup")
 local UIManager = require("ui/uimanager")
 local _ = PluginUtil.tr
@@ -30,13 +31,15 @@ function M:showProfile()
     end
     local account = self.settings:get("account", {})
     local scope = self.settings.get_auth_scope and self.settings:get_auth_scope()
-    local snapshot, goal, cached_name = self.library_db:getProfileOverview()
+    local db = Request.profile_db(self)
+    local snapshot, goal, cached_name = db:getProfileOverview()
     local name = type(cached_name)=="table" and scope and cached_name.epoch==scope.epoch
         and AccountName.valid_name(cached_name.name) and cached_name.name or account.name
     local now = os.time()
     local data = Data.build(snapshot, type(goal) == "table" and goal.minutes, now)
-    data.account_name = not self.library_db:accountKey() and _("Not logged in")
+    data.account_name = not db:accountKey() and _("Not logged in")
         or AccountName.valid_name(name) and name or _("Unknown account")
+    if db ~= self.library_db then data.account_name = _("WeRead Skill") end
     local view, is_current
     local function current() return is_current and is_current() end
     data.navigation = self:discoveryNavigation("profile", current)
@@ -80,7 +83,8 @@ end
 -- Refreshing the displayed identity is independent of statistics access and
 -- never rewrites the login session or stores a worker's response credentials.
 function M:refreshProfileName()
-    if self.profile_name_request or not NetworkLink.available(self) then return end
+    if not ServicePolicy.allows_legacy(self.settings) or self.profile_name_request
+        or not NetworkLink.available(self) then return end
     local account,epoch=self.library_db:accountKey(),self.discovery_epoch or 0
     local scope=self.settings.get_auth_scope and self.settings:get_auth_scope()
     local access=AccountName.capture(self.settings)
@@ -123,7 +127,8 @@ function M:refreshProfile(automatic)
         end
         return
     end
-    local account, epoch = self.library_db:accountKey(), self.discovery_epoch or 0
+    local db = Request.profile_db(self)
+    local account, epoch = db:accountKey(), self.discovery_epoch or 0
     if not account then return end
     if not self.profile_worker then
         local ok, worker = pcall(function()
@@ -138,7 +143,8 @@ function M:refreshProfile(automatic)
     local marker = {}
     self.profile_request = marker
     local function current_view()
-        return self.profile_request == marker and self.library_db:accountKey() == account and (self.discovery_epoch or 0) == epoch
+        return self.profile_request == marker and Request.profile_db(self) == db
+            and db:accountKey() == account and (self.discovery_epoch or 0) == epoch
     end
     local function current()
         return current_view() and (marker.renewing and Recovery.current(self.settings, access, Source.capture)
@@ -165,7 +171,7 @@ function M:refreshProfile(automatic)
             if not automatic then self:showInfo(_("Could not refresh reading statistics. Your cached data is kept.")) end
             return
         end
-        if not self.library_db:putProfileState("statistics", result.value) then
+        if not db:putProfileState("statistics", result.value) then
             if not automatic then self:showInfo(_("Could not refresh reading statistics. Your cached data is kept.")) end
             return
         end
@@ -189,15 +195,16 @@ function M:refreshProfile(automatic)
 end
 
 function M:showReadingGoal()
-    if not self.library_db:accountKey() then Request.access_needed(self, "login_required") return end
+    local db = Request.profile_db(self)
+    if not db:accountKey() then Request.access_needed(self, "login_required") return end
     local InputDialog = require("ui/widget/inputdialog")
-    local account = self.library_db:accountKey()
-    local previous = self.library_db:getProfileState("goal") or {}
+    local account = db:accountKey()
+    local previous = db:getProfileState("goal") or {}
     local dialog
     local function close()
         if self._profile_goal_dialog == dialog then self._profile_goal_dialog = nil end
         UIManager:close(dialog)
-        if self.library_db:accountKey() == account and self._profile_view then self:showProfile() end
+        if Request.profile_db(self) == db and db:accountKey() == account and self._profile_view then self:showProfile() end
     end
     dialog = InputDialog:new{
         title = _("Daily goal (this plugin)"),
@@ -208,8 +215,8 @@ function M:showReadingGoal()
             { text = _("Save"), is_enter_default = true, callback = function()
                 local minutes = Data.goal(dialog:getInputText())
                 if not minutes then self:showInfo(_("Enter a whole number from 1 to 1440.")) return end
-                if self.library_db:accountKey() ~= account then close() return end
-                if not self.library_db:putProfileState("goal", { minutes = minutes }) then
+                if Request.profile_db(self) ~= db or db:accountKey() ~= account then close() return end
+                if not db:putProfileState("goal", { minutes = minutes }) then
                     self:showInfo(_("Could not save the reading goal."))
                     return
                 end

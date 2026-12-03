@@ -51,7 +51,7 @@ local function fixture()
         state.released=state.released+1;state.record={revision=record.revision+1,scope=input.scope,input_revision=input.revision,phase='done'};return state.record
     end
     function store:align() return false end
-    local settings={settings_file='settings',auth_scope_matches=function(_self,scope)
+    local settings={mock_endpoint="http://127.0.0.1:8765",settings_file='settings',auth_scope_matches=function(_self,scope)
         return scope and scope.vid==state.memory.scope.vid and scope.epoch==state.memory.scope.epoch
     end}
     local worker={start=function(self,task,callback)

@@ -98,6 +98,7 @@ local notices,qr_starts,login_continuation=0,0,nil
 local cookie,key,valid=true,false,true
 local scope={vid="900000",epoch=1}
 local login_host=setmetatable({settings={
+    mock_endpoint="http://127.0.0.1:8765",
     is_cookie_configured=function() return cookie end,
     is_api_configured=function() return key end,
     get_auth_scope=function() return scope end,

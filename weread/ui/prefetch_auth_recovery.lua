@@ -4,6 +4,7 @@ local Access=require('weread.lib.read_access')
 local Auth=require('weread.lib.web_authorization')
 local WorkerSettings=require('weread.lib.worker_settings')
 local FileIdentity=require('weread.lib.book_file_identity')
+local ServicePolicy=require('weread.lib.service_policy')
 local M={}
 
 local function catalog(value) return require('weread.ui.book_reading').catalog(value) end
@@ -34,6 +35,7 @@ function M.cancel(host)
 end
 
 function M.start(host,book,chapter)
+    if not ServicePolicy.allows_legacy(host.settings) then return false end
     local id=type(book)=='table' and Access.display_book_id(book.book_id or book.bookId)
     local uid=type(chapter)=='table' and Access.book_id(chapter.chapterUid or chapter.chapterId)
     local selected=type(chapter)=='table' and catalog({chapter})

@@ -4,6 +4,7 @@ local ConfirmBox = require("ui/widget/confirmbox")
 local InfoMessage = require("ui/widget/infomessage")
 local logger = require("weread.lib.logger")
 local Menu = require("ui/widget/menu")
+local ServicePolicy = require("weread.lib.service_policy")
 local UIManager = require("ui/uimanager")
 
 local PluginUtil = require("weread.lib.plugin_util")
@@ -209,7 +210,29 @@ function M:showList(title, items, empty_text, options)
     return menu
 end
 
+function M:showWeReadDeviceProtection()
+    self:showInfo(_("This feature requires an unsupported WeRead device login. Account protection keeps it paused. Downloaded books and local notes are still available."))
+end
+
+function M:showOfficialAuthorization(touchmenu_instance)
+    if ServicePolicy.allows_legacy(self.settings) then return false end
+    if touchmenu_instance then self._login_menu_instance = touchmenu_instance end
+    require("weread.ui.official_authorization").show(self)
+    return true
+end
+
 function M:requireLogin(require_cookie, require_api_key, continuation)
+    if not ServicePolicy.allows_legacy(self.settings) then
+        if require_cookie then
+            self:showWeReadDeviceProtection()
+            return false
+        end
+        if require_api_key and not ServicePolicy.valid_api_key(self.settings:get("api_key", "")) then
+            self:showOfficialAuthorization()
+            return false
+        end
+        return true
+    end
     local missing_cookie = require_cookie and not self.settings:is_cookie_configured()
     local missing_api_key = require_api_key and not self.settings:is_api_configured()
     if not missing_cookie and not missing_api_key then
@@ -255,6 +278,10 @@ function M:cancelWebRenewal()
 end
 
 function M:showAccountStatus()
+    if not ServicePolicy.allows_legacy(self.settings) then
+        self:showOfficialAuthorization()
+        return
+    end
     local account = self.settings:get("account", {})
     local account_name = type(account.name) == "string" and account.name or ""
     if account_name == "" then

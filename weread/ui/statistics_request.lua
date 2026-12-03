@@ -3,12 +3,18 @@ local Source=require("weread.lib.statistics_source")
 local Data=require("weread.lib.statistics_data")
 local Stats=require("weread.lib.read_stats")
 local Recovery=require("weread.lib.native_read_recovery")
+local ServicePolicy=require("weread.lib.service_policy")
 local NetworkLink=require("weread.lib.network_link")
 local Popup=require("weread.ui.shelf_popup")
 local LocalWork=require("weread.ui.cached_chapter_open")
 local UIManager=require("ui/uimanager")
 local _=require("weread.lib.plugin_util").tr
 local M={}
+
+function M.profile_db(host)
+    local db=host.library_db
+    return db and db.forOfficialProfile and db:forOfficialProfile() or db
+end
 
 function M.cancel(host)
     local context=host.statistics_request
@@ -25,7 +31,9 @@ function M.network_disconnected(host)
 end
 
 function M.access_needed(host,reason)
-    if reason=="login_required" and host.qr_login then
+    if not ServicePolicy.allows_legacy(host.settings) then
+        host:showOfficialAuthorization()
+    elseif reason=="login_required" and host.qr_login then
         host:showTransientInfo(_("Please scan the QR code to log in first."),2)
         UIManager:scheduleIn(0.2,function() host.qr_login:start() end)
     elseif reason=="login_required" then host:requireLogin(true,false)
@@ -40,7 +48,8 @@ function M.load(host,mode,base_time,old_view,saved_scope)
     if saved_scope and not saved_scope() then return false end
     old_view=old_view or host._read_stats_view
     M.cancel(host)
-    local account=host.library_db and host.library_db:accountKey()
+    local db=M.profile_db(host)
+    local account=db and db:accountKey()
     local epoch=host.discovery_epoch or 0
     local canonical=mode=="overall" and 0 or Stats.period_start(mode,base_time>0 and base_time or os.time())
     local cache_key="reading-statistics:"..mode..":"..string.format("%.0f",canonical)
@@ -71,10 +80,10 @@ function M.load(host,mode,base_time,old_view,saved_scope)
         return clean
     end
     local function cached()
-        if not account or not host.library_db.getProfileState then return false end
-        local ok,record=pcall(host.library_db.getProfileState,host.library_db,cache_key)
+        if not account or not db.getProfileState then return false end
+        local ok,record=pcall(db.getProfileState,db,cache_key)
         if not ok or type(record)~="table" or type(record.raw)~="table" then return false end
-        if saved_scope and (host.library_db:accountKey()~=account or not saved_scope()) then return false end
+        if saved_scope and (db:accountKey()~=account or not saved_scope()) then return false end
         return pcall(show,record.raw,record.source_kind,true,record.fetched_at)
     end
     if saved_scope then
@@ -87,7 +96,10 @@ function M.load(host,mode,base_time,old_view,saved_scope)
         host:showOffline(_("Reading statistics"));return false
     end
     local access,reason=Source.capture(host.settings)
-    if not access then M.access_needed(host,reason);return false end
+    if not access then
+        if cached() then return true end
+        M.access_needed(host,reason);return false
+    end
     host._stats_generation=(host._stats_generation or 0)+1
     local context={generation=host._stats_generation}
     host.statistics_request=context
@@ -98,7 +110,7 @@ function M.load(host,mode,base_time,old_view,saved_scope)
     local document,session=host.ui and host.ui.document,host._reader_session_gen
     local function current_view()
         return host.statistics_request==context and epoch==(host.discovery_epoch or 0)
-            and (not host.library_db or host.library_db:accountKey()==account)
+            and M.profile_db(host)==db and (not db or db:accountKey()==account)
             and host._read_stats_view==old_view and not host._weread_suspended
             and document==(host.ui and host.ui.document) and session==host._reader_session_gen
             and auth_epoch==host.settings:get('auth_epoch',0)
@@ -150,8 +162,8 @@ function M.load(host,mode,base_time,old_view,saved_scope)
         done()
         local fetched_at=os.time()
         local saved=true
-        if account and host.library_db.putProfileState then
-            local ok,value=pcall(host.library_db.putProfileState,host.library_db,cache_key,{raw=clean,fetched_at=fetched_at,source_kind=result.source_kind})
+        if account and db.putProfileState then
+            local ok,value=pcall(db.putProfileState,db,cache_key,{raw=clean,fetched_at=fetched_at,source_kind=result.source_kind})
             saved=ok and value
         end
         show(clean,result.source_kind,false,fetched_at)
@@ -186,11 +198,11 @@ end
 local mode_labels={weekly="Week",monthly="Month",annually="Year",overall="Total"}
 
 function M.show_saved(host,owner,current)
-    local db=host.library_db
+    local db=M.profile_db(host)
     local account=db:accountKey()
     if not account then host:showInfo(_("No saved reading statistics."));return false end
     local function scope()
-        return not host._weread_suspended and host.library_db==db and db:accountKey()==account and current()
+        return not host._weread_suspended and M.profile_db(host)==db and db:accountKey()==account and current()
     end
     local function waiting()
         local top,job=UIManager:getTopmostVisibleWidget(),host._cached_chapter_open

@@ -15,7 +15,8 @@ local function fixture()
         if state.start_failed then self.job=nil;return false,'renewal_unconfirmed' end
         return true,self.job
     end,cancel=function(self,job) if self.job==job then self.job=nil;state.cancels=state.cancels+1 end end}
-    local host={web_renewal=service,showBusy=function(self,_text,cancel) self.busy_message={};state.cancel=cancel end,
+    local host={settings={mock_endpoint="http://127.0.0.1:8765"},web_renewal=service,
+        showBusy=function(self,_text,cancel) self.busy_message={};state.cancel=cancel end,
         closeBusy=function(self) self.busy_message=nil end}
     local function done(ok,reason) state.results[#state.results+1]={ok=ok,reason=reason} end
     local function deliver(ok,reason,index) state.callbacks[index or #state.callbacks](ok,reason) end

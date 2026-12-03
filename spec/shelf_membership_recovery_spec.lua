@@ -22,7 +22,7 @@ local function fixture(options)
         credentials={vid='900000',accessToken='synthetic-old',refreshToken='synthetic-refresh',
             deviceId='eink334691225'..string.rep('1',19)}}
     local scope={vid='900000',epoch=1}
-    local settings={data_dir='/unused',get_auth_scope=function() return scope end,
+    local settings={mock_endpoint="http://127.0.0.1:8765",data_dir='/unused',get_auth_scope=function() return scope end,
         auth_scope_matches=function(_self,value) return f.current and value==scope end}
     local store={read=function() return f.credentials,f.revision,nil,f.pending end,
         begin_renewal=function(_self,_scope,revision)

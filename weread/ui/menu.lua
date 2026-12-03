@@ -9,6 +9,7 @@ local UIManager = require("ui/uimanager")
 local ThoughtPopup = require("weread.ui.thought_popup")
 local WeRead = require("weread.lib.protocol")
 local ProgressInterval = require("weread.lib.progress_interval")
+local ServicePolicy = require("weread.lib.service_policy")
 
 local PluginUtil = require("weread.lib.plugin_util")
 local _ = PluginUtil.tr
@@ -99,34 +100,12 @@ end
 function M:getMainMenuItems()
     local items = {
         {
-            text_func = function()
-                if self.settings.mock_endpoint then return _("Mock account (no QR login)") end
-                local account = self.settings:get("account", {})
-                if account.login_method == "qr" and tonumber(account.login_time or 0) > 0 then
-                    local name = type(account.name) == "string" and account.name or ""
-                    if name == "" then name = _("Unknown account") end
-                    return T(_("Logged in · %1"), name)
-                end
-                return _("QR code login")
-            end,
+            text = ServicePolicy.allows_legacy(self.settings) and _("Mock account (no QR login)")
+                or _("WeRead authorization"),
             keep_menu_open = true,
-            enabled_func = function() return not self.settings.mock_endpoint end,
-            callback = self:safeCallback(_("QR login"), function(touchmenu_instance)
-                self._login_menu_instance = touchmenu_instance
-                local account = self.settings:get("account", {})
-                if account.login_method == "qr" and tonumber(account.login_time or 0) > 0 then
-                    self:showAccountStatus()
-                else
-                    self.qr_login:start()
-                end
-            end),
-        },
-        {
-            text = _("E-Ink authorization"),
-            keep_menu_open = true,
-            callback = self:safeCallback(_("E-Ink authorization"), function(touchmenu_instance)
-                self._login_menu_instance = touchmenu_instance
-                self.native_authorization:showMenu()
+            enabled_func = function() return not ServicePolicy.allows_legacy(self.settings) end,
+            callback = self:safeCallback(_("WeRead authorization"), function(touchmenu_instance)
+                self:showOfficialAuthorization(touchmenu_instance)
             end),
         },
         {
@@ -196,6 +175,7 @@ function M:getMainMenuItems()
         },
         {
             text = _("Reading time report"),
+            enabled_func = function() return ServicePolicy.allows_legacy(self.settings) end,
             sub_item_table_func = function()
                 if not self:requireLogin(true, true) then
                     return {}
@@ -217,6 +197,17 @@ function M:getMainMenuItems()
             end,
         },
     }
+
+    if ServicePolicy.allows_legacy(self.settings) then
+        table.insert(items, 2, {
+            text = _("E-Ink authorization"),
+            keep_menu_open = true,
+            callback = self:safeCallback(_("E-Ink authorization"), function(touchmenu_instance)
+                self._login_menu_instance = touchmenu_instance
+                self.native_authorization:showMenu()
+            end),
+        })
+    end
 
     if self.ui.document then
         local book_id = self:detectWeReadBook()
@@ -908,14 +899,6 @@ function M:getSettingsMenuItems()
                         keep_menu_open = true,
                         callback = self:safeCallback(_("Account status"), function()
                             self:showAccountStatus()
-                        end),
-                    },
-                    {
-                        text = _("Renew cookie now"),
-                        enabled_func = function() return not self.settings.mock_endpoint end,
-                        keep_menu_open = true,
-                        callback = self:safeCallback(_("Renew cookie now"), function()
-                            self:renewCookieWithUI()
                         end),
                     },
                     {

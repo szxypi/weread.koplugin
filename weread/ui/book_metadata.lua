@@ -3,6 +3,7 @@ local Access = require("weread.lib.read_access")
 local Metadata = require("weread.lib.book_metadata")
 local NetworkLink = require("weread.lib.network_link")
 local Recovery = require("weread.lib.native_read_recovery")
+local ServicePolicy = require("weread.lib.service_policy")
 local ShelfSnapshot = require("weread.lib.shelf_snapshot")
 local UIManager = require("ui/uimanager")
 local PluginUtil = require("weread.lib.plugin_util")
@@ -64,6 +65,10 @@ function M.refresh(host, book, old_view, options)
     if not access and not guest then
         if options.automatic then
             host:showBookMenu(book)
+            return false
+        end
+        if not ServicePolicy.allows_legacy(host.settings) then
+            host:showOfficialAuthorization()
             return false
         end
         local epoch,auth_epoch=host.discovery_epoch,host.settings:get('auth_epoch',0)

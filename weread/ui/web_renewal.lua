@@ -1,13 +1,16 @@
 -- Shared native renewal UI. Retry saving reuses the receipt, never the POST.
 local Renewal=require('weread.lib.web_renewal')
+local ServicePolicy=require('weread.lib.service_policy')
 local UIManager=require('ui/uimanager')
 local _=require('weread.lib.plugin_util').tr
 local M={}
 function M.service(host)
+    if not ServicePolicy.allows_legacy(host.settings) then return nil end
     if not host.web_renewal then host.web_renewal=Renewal:new{settings=host.settings,client=host.client,scheduler=UIManager} end
     return host.web_renewal
 end
 function M.error_text(reason)
+    if reason=='device_protection' then return _('This feature requires an unsupported WeRead device login. Account protection keeps it paused. Downloaded books and local notes are still available.') end
     if reason=='renewal_unconfirmed' then return _('The last login renewal is unconfirmed. Please sign in again before renewing.') end
     if reason=='verification_unconfirmed' then return _('A renewal response was saved, but login verification is incomplete. Try again to verify it without another renewal request.') end
     if reason=='unavailable' then return _('Could not read the saved renewal state. Check storage, or clear login data and sign in again. Cached books are kept.') end
@@ -38,6 +41,7 @@ function M.clear_for_logout(host)
     return not mode or mode~='directory' and os.remove(path)==true
 end
 function M.run(host,options,callback)
+    if not ServicePolicy.allows_legacy(host.settings) then return false,'device_protection' end
     local background=package.loaded['weread.ui.prefetch_auth_recovery']
     if background then background.cancel(host) end
     if host._web_renewal_request then return false,'busy' end
@@ -83,6 +87,7 @@ function M.run(host,options,callback)
     return true,request
 end
 function M.manual(host)
+    if not ServicePolicy.allows_legacy(host.settings) then host:showWeReadDeviceProtection();return false end
     if not host:requireLogin(true,false) then return false end
     if not host:isNetworkConnected() then host:showOffline(_('Renew cookie'));return false end
     host:closeWeReadUI()

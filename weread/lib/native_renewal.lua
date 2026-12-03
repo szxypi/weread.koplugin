@@ -3,6 +3,7 @@
 -- receipt, cancellation or restart. Only a proved pre-dispatch error releases it.
 local Auth = require("weread.lib.native_authorization")
 local Credentials = require("weread.lib.native_credentials")
+local ServicePolicy = require("weread.lib.service_policy")
 local Worker = require("weread.lib.memory_worker")
 local Renewal = {}
 Renewal.__index = Renewal
@@ -108,6 +109,7 @@ function Renewal:_stage(job, stage)
 end
 
 function Renewal:start(options, callback)
+    if not ServicePolicy.allows_legacy(self.settings) then return false, "device_protection" end
     options = options or {}
     if self.job then return false, self.job.state == "save_failed" and "save_failed" or "busy" end
     local scope = self.settings:get_auth_scope()

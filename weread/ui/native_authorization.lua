@@ -6,6 +6,7 @@ local ConfirmBox = require("ui/widget/confirmbox")
 local Device = require("device")
 local InfoMessage = require("ui/widget/infomessage")
 local QRMessage = require("ui/widget/qrmessage")
+local ServicePolicy = require("weread.lib.service_policy")
 local UIManager = require("ui/uimanager")
 local PluginUtil = require("weread.lib.plugin_util")
 local _, T = PluginUtil.tr, PluginUtil.T
@@ -72,7 +73,8 @@ function Controller:_show(widget, options)
 end
 
 function Controller:_current(generation)
-    return self.generation == generation and self.settings:auth_scope_matches(self.scope)
+    return self.generation == generation and ServicePolicy.allows_legacy(self.settings)
+        and self.settings:auth_scope_matches(self.scope)
 end
 
 function Controller:_later(callback)
@@ -100,6 +102,10 @@ end
 
 function Controller:start()
     self:cancel()
+    if not ServicePolicy.allows_legacy(self.settings) then
+        self.host:showWeReadDeviceProtection()
+        return false
+    end
     self:_cancel_reads()
     if self.host.native_renewal then self.host.native_renewal:cancel() end
     self.scope = self.settings:get_auth_scope()
@@ -235,6 +241,10 @@ end
 
 function Controller:showMenu()
     self:cancel()
+    if not ServicePolicy.allows_legacy(self.settings) then
+        self.host:showOfficialAuthorization()
+        return false
+    end
     self:_cancel_reads()
     local value = self.store:read()
     local source = require("weread.lib.shelf_source").mode(self.settings)
@@ -284,6 +294,10 @@ end
 
 function Controller:renew()
     self:cancel()
+    if not ServicePolicy.allows_legacy(self.settings) then
+        self.host:showWeReadDeviceProtection()
+        return false
+    end
     self:_cancel_reads()
     local service = self.host.native_renewal
     if not service then return end
@@ -314,6 +328,10 @@ function Controller:renew()
 end
 
 function Controller:chooseSource()
+    if not ServicePolicy.allows_legacy(self.settings) then
+        self.host:showOfficialAuthorization()
+        return false
+    end
     local dialog
     local buttons = {}
     for _i, source in ipairs({ "auto", "gateway", "native" }) do

@@ -50,7 +50,7 @@ package.preload["luasettings"] = function()
     }
 end
 package.preload["weread.lib.mock_environment"] = function()
-    return { active = function() return { enabled = false } end }
+    return { active = function() return { enabled = false } end, is_endpoint = function() return false end }
 end
 local created_dirs = {}
 package.preload["libs/libkoreader-lfs"] = function()
@@ -405,6 +405,33 @@ do
         "retry could not confirm the on-disk index without rewriting the settings file")
     os.remove(path)
     settings.settings_file=original_path
+end
+
+do
+    local original_path, original_flush = settings.settings_file, store.flush
+    settings.settings_file = os.tmpname()
+    local writes = 0
+    local old_cookies, old_account = values.cookies, values.account
+    function store.flush()
+        writes = writes + 1
+        local primary = assert(io.open(settings.settings_file, "wb"))
+        assert(primary:write(("return {api_key=%q}"):format(values.api_key)))
+        assert(primary:close())
+    end
+    expect(not settings:set_official_api_key("synthetic-web-cookie") and writes == 0,
+        "invalid Skills key was written")
+    expect(settings:set_official_api_key("wrk-synthetic-skill-key") and writes == 1,
+        "could not verify persisted Skills key")
+    store.flush = function() end
+    expect(not settings:set_official_api_key("wrk-new-synthetic-key") and values.api_key == "wrk-synthetic-skill-key",
+        "failed key write replaced the previously verified key")
+    store.flush = original_flush
+    expect(not settings:set_official_api_key("") and values.api_key == "wrk-synthetic-skill-key",
+        "unverified key deletion was treated as saved")
+    expect(values.cookies == old_cookies and values.account == old_account,
+        "Skills key management touched the saved Web account")
+    os.remove(settings.settings_file)
+    settings.settings_file = original_path
 end
 
 print(("settings_spec: %d checks"):format(checks))

@@ -13,7 +13,7 @@ local QR=require('weread.lib.qr_login')
 local function fixture()
     queue={}
     local state={current=true,scope={vid='123',epoch=1},cookie=true,resumes=0,info=0}
-    local settings={get_auth_scope=function() return state.scope end,
+    local settings={mock_endpoint="http://127.0.0.1:8765",get_auth_scope=function() return state.scope end,
         auth_scope_matches=function(_self,scope) return scope==state.scope end,
         is_cookie_configured=function() return state.cookie end,is_api_configured=function() return false end}
     local host={settings=settings,discovery_epoch=1,ui={},showBusy=function() end,closeBusy=function() end,

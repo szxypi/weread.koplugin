@@ -16,7 +16,7 @@ local function fixture(kind,options)
         key="synthetic-key",codes=options.codes or {401},credentials={vid="900000",accessToken="old-synthetic-access",
             refreshToken="synthetic-refresh",deviceId=string.rep("1",32)}}
     local books={['900001']={book_id="900001",progress=83,bookVersion=47}}
-    local settings={data_dir="/unused",get=function(_self,key,default)
+    local settings={mock_endpoint="http://127.0.0.1:8765",data_dir="/unused",get=function(_self,key,default)
         if key=="api_key" then return state.key end
         if key=="books" then return books end
         if key=="cookies" then return options.native_only and {} or {wr_vid="900000",wr_skey="synthetic-cookie"} end

@@ -28,7 +28,7 @@ local function fixture()
         showInfo = function(_self, text) messages[#messages + 1] = text end,
         showOffline = function() messages[#messages + 1] = "offline" end,
         qr_login = { cancel = function() end } }
-    local settings = { get_auth_scope = function() return scope end,
+    local settings = { mock_endpoint = "http://127.0.0.1:8765", get_auth_scope = function() return scope end,
         auth_scope_matches = function(_self, candidate) return current and candidate == scope end }
     local store = {
         read = function() return saved, revision end,

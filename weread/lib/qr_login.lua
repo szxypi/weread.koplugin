@@ -4,6 +4,7 @@ local I18n = require("weread.lib.i18n")
 local InputDialog = require("ui/widget/inputdialog")
 local logger = require("weread.lib.logger").scoped("QRLogin")
 local QRMessage = require("ui/widget/qrmessage")
+local ServicePolicy = require("weread.lib.service_policy")
 local T = require("ffi/util").template
 local UIManager = require("ui/uimanager")
 local WeRead = require("weread.lib.protocol")
@@ -335,6 +336,11 @@ function QRLogin:cancel()
 end
 
 function QRLogin:start(continuation)
+    if not ServicePolicy.allows_legacy(self.settings) then
+        self:cancel()
+        self.host:showOfficialAuthorization()
+        return false
+    end
     if self.host.native_renewal then self.host.native_renewal:cancel() end
     if self.host.cancelShelfRefresh then self.host:cancelShelfRefresh() end
     if self.host.native_authorization then self.host.native_authorization:cancel() end

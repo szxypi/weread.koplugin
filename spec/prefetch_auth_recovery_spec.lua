@@ -26,7 +26,7 @@ local function fixture()
     state={epoch=1,revision=string.rep('a',64),online=true,starts=0,cancels=0,restarts=0,enabled=true,
         cookies={wr_vid='900000',wr_skey='synthetic-old'}}
     local document={file='/synthetic/chapter.epub'}
-    local settings={get=function(_,key,default)
+    local settings={mock_endpoint="http://127.0.0.1:8765",get=function(_,key,default)
         if key=='cache' then return {auto_prefetch_next_chapter=state.enabled} end
         if key=='cookies' then return state.cookies end
         if key=='api_key' then return state.api_key or default end

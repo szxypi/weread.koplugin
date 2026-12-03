@@ -70,7 +70,7 @@ local function fixture()
     local job,shown,saves,flushed,errors,qr,cancels=nil,nil,0,0,0,0,0
     local owner,online,guest_epoch="account-a",true,0
     local original_get=settings.get
-    local local_settings={get=function(_self,name,default)
+    local local_settings={mock_endpoint="http://127.0.0.1:8765",get=function(_self,name,default)
         if name=="books" then return books end
         if name=='auth_epoch' then return guest_epoch end
         return original_get(settings,name,default)

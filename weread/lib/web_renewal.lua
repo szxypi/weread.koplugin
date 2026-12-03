@@ -1,5 +1,6 @@
 -- Parent-only intent/receipt/credential commits with one POST per durable intent.
 local Auth=require('weread.lib.web_authorization')
+local ServicePolicy=require('weread.lib.service_policy')
 local Store=require('weread.lib.web_renewal_store')
 local Worker=require('weread.lib.memory_worker')
 local M={};M.__index=M
@@ -103,6 +104,7 @@ function M:_run(job,candidate)
     end
 end
 function M:start(options,callback)
+    if not ServicePolicy.allows_legacy(self.settings) then return false,'device_protection' end
     options=options or {}
     if options.is_current and not options.is_current() then return false,'session_changed' end
     local old=self.job

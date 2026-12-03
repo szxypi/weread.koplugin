@@ -7,6 +7,7 @@ local Handoff=require('weread.lib.cloud_source_handoff')
 local Identity=require('weread.lib.book_file_identity')
 local NetworkLink=require('weread.lib.network_link')
 local Open=require('weread.ui.cached_chapter_open')
+local ServicePolicy=require('weread.lib.service_policy')
 local Source=require('weread.lib.position_source')
 local UIManager=require('ui/uimanager')
 local _=require('weread.lib.plugin_util').tr
@@ -101,6 +102,7 @@ local function receive(host,remote,file_id,access,sync_choice,baseline)
 end
 function M.start(host,resume,options)
     M.cancel(host)
+    if not ServicePolicy.allows_legacy(host.settings) then host:showWeReadDeviceProtection();return false end
     local id=tostring(host:detectWeReadBook() or '')
     local document=host.ui and host.ui.document
     local access=Cloud.capture(host.settings)

@@ -16,7 +16,7 @@ local function fixture()
     local state={revision=1,pending=false,key="",present=true,valid=true,online=true,owner="a",cache={},writes=0,
         native=0,gateway=0,renewals=0,codes={},save_ok=true,credentials={vid="900000",accessToken="synthetic-old",
             refreshToken="synthetic-refresh",deviceId=string.rep("1",32)}}
-    local settings={data_dir="/unused",get=function(_self,key,default)
+    local settings={mock_endpoint="http://127.0.0.1:8765",data_dir="/unused",get=function(_self,key,default)
         if key=="api_key" then return state.key end
         if key=="account" then return {name="Synthetic"} end
         return default

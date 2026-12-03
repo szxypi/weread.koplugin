@@ -7,7 +7,7 @@ local function fixture()
     local scope = { vid = "123", epoch = 1 }
     local state = { revision = 1, pending = false, current = true, posts = 0, gets = 0, saves = 0, starts = 0,
         credentials = { vid = "123", accessToken = "test-old-access", refreshToken = "test-refresh", deviceId = string.rep("1", 32) } }
-    local settings = { get_auth_scope = function() return scope end,
+    local settings = { mock_endpoint = "http://127.0.0.1:8765", get_auth_scope = function() return scope end,
         auth_scope_matches = function(_self, value) return state.current and value == scope end }
     local store = {
         read = function() return state.credentials, state.revision, nil, state.pending end,

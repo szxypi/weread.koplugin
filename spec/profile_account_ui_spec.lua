@@ -17,7 +17,7 @@ local worker={start=function(self,task,callback)
     self.active={task=task,callback=callback};tasks[#tasks+1]=self.active;return true
 end,cancel=function(self) self.cancelled=self.active end}
 local host=setmetatable({
-    settings={get_auth_scope=scope,get=function(_self,key,default)
+    settings={mock_endpoint="http://127.0.0.1:8765",get_auth_scope=scope,get=function(_self,key,default)
         if key=='account' then return {user_vid=scope().vid,name='QR name'} end
         return default
     end,auth_scope_matches=function(_self,saved)

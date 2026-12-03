@@ -5,6 +5,7 @@ local NetworkLink=require('weread.lib.network_link')
 local Open=require('weread.ui.cached_chapter_open')
 local Popup=require('weread.ui.shelf_popup')
 local Query=require('weread.lib.search_query')
+local ServicePolicy=require('weread.lib.service_policy')
 local Text=require('weread.lib.utf8_text')
 local UIManager=require('ui/uimanager')
 local PluginUtil=require('weread.lib.plugin_util')
@@ -131,6 +132,7 @@ function M.start(host,input,refresh,page)
     if not refresh and draft and draft.account==job.account then host._reader_link_draft=nil end
     local cached=job.account and storage(host):find(url)
     if cached and not refresh then return open_record(host,cached,job,page) end
+    if not ServicePolicy.allows_legacy(host.settings) then host:showWeReadDeviceProtection();return false end
     job.saved_book=cached and cached.metadata.bookId
     job.input,job.page=input,page or 0
     if not NetworkLink.available(host) then
