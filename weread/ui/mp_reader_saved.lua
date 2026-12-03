@@ -164,7 +164,7 @@ function M.open(host, id)
     if not current() then return false end
 
     local before = host._mp_article_list_view
-    local active_stamp = CacheOpen.stamp(file)
+    local active_stamp = CacheOpen.active_file_stamp(host, file)
     local options = { message = _('Checking downloaded articles…\nTap or press a key to cancel.') }
     return CacheOpen.start(host, document, function()
         return current() and host._mp_article_list_view == before
@@ -173,11 +173,11 @@ function M.open(host, id)
     end, function(result)
         if type(result) ~= 'table' or type(result.articles) ~= 'table' then return show_changed(host) end
         local rows, saved, active = {}, {}, nil
-        local unchanged = active_stamp and CacheOpen.stamp(file) == active_stamp
+        local current_stamp = CacheOpen.active_file_stamp(host, file)
         for _, row in ipairs(result.articles) do
             rows[#rows + 1] = row.article
             saved[row.article] = row.copy
-            if unchanged and row.copy.path == file and row.copy.stamp == active_stamp then active = row.article end
+            if current_stamp and row.copy.path == file and row.copy.stamp == current_stamp then active = row.article end
         end
         if #rows == 0 then return host:showInfo(_('No downloaded articles.')) end
         host:showMPArticleList(result.book, rows, {
@@ -194,8 +194,12 @@ function M.open(host, id)
                     return verified_copies(host, id, file, owner, proof)
                 end, function(fresh)
                     local row = type(fresh) == 'table' and type(fresh.articles) == 'table' and fresh.articles[1]
-                    if not row or CacheOpen.stamp(proof.path) ~= proof.stamp then return show_changed(host) end
-                    if proof.path == file then return UIManager:close(menu) end
+                    if not row then return show_changed(host) end
+                    if proof.path == file then
+                        if CacheOpen.active_file_stamp(host, file) ~= proof.stamp then return show_changed(host) end
+                        return UIManager:close(menu)
+                    end
+                    if CacheOpen.stamp(proof.path) ~= proof.stamp then return show_changed(host) end
                     -- Recovery keeps its own menu/epoch guard across the handoff.
                     return require('weread.ui.mp_record_recovery').open(host, fresh.book, row.article, proof.path, {
                         context_valid = function() return reader_current() and host.settings.cache_dir == root end,

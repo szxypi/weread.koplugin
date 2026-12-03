@@ -130,6 +130,40 @@ local function write(path, raw)
     assert(file:write(raw))
     assert(file:close())
 end
+local function bytes(path)
+    local file=assert(io.open(path,'rb'))
+    local body=file:read('*a');file:close();return body
+end
+local function check_replaced_current_article(instance,index)
+    local owner=instance.weread
+    local document=instance.document
+    local path,page,point=document.file,instance:getCurrentPage(),document:getXPointer()
+    local existing=open_reader_picker(owner)
+    assert(existing.item_table[index].mandatory==tr('Currently reading'))
+    local backup=path..'.open-article-backup'
+    assert(os.rename(path,backup))
+    write(path,bytes(backup))
+    local function refused(menu)
+        menu:onGotoPage(menu:getPageNumber(index))
+        local menu_page=menu.page
+        menu:onMenuSelect(menu.item_table[index])
+        pump(function() return not owner._cached_chapter_open end)
+        local notice=UI:getTopmostVisibleWidget()
+        local kept=owner._mp_article_list_view==menu and menu.page==menu_page and notice and notice.text
+            ==tr('The saved article changed or is unavailable. Reopen its article list and try again.')
+        if kept then UI:close(notice) end
+        if owner._mp_article_list_view==menu then UI:close(menu) end
+        return kept
+    end
+    local existing_refused=refused(existing)
+    local fresh=open_reader_picker(owner)
+    local labelled=fresh.item_table[index].mandatory==tr('Currently reading')
+    local fresh_refused=refused(fresh)
+    assert(os.rename(backup,path))
+    assert(existing_refused and not labelled and fresh_refused and Reader.instance==instance
+        and instance.document==document and instance:getCurrentPage()==page and document:getXPointer()==point,
+        'the saved article chooser accepted a replacement at the open article path')
+end
 local path_a = save(book,a,'SYNTHETIC FIRST ARTICLE')
 local path_b = save(book,b,'SYNTHETIC SECOND ARTICLE')
 save(other,a,'SYNTHETIC OTHER PUBLIC ACCOUNT')
@@ -193,6 +227,7 @@ menu:onMenuSelect(menu.item_table[1])
 pump(function() return not host._cached_chapter_open end)
 assert(not host._mp_article_list_view)
 same_document()
+check_replaced_current_article(reader,1)
 
 menu = quick_list()
 local list_page = menu.page
@@ -370,6 +405,10 @@ focus_reader=open_focus_reader(legacy_path)
 chooser=open_reader_picker(focus_reader.weread)
 assert_focus(chooser,33)
 choose_current(focus_reader,chooser,33)
+local legacy_counterpart=focus_paths[33]
+assert(os.rename(legacy_counterpart,legacy_counterpart..'.fixture-hidden'))
+check_replaced_current_article(focus_reader,33)
+assert(os.rename(legacy_counterpart..'.fixture-hidden',legacy_counterpart))
 focus_reader:onClose(false)
 
 focus_reader=open_focus_reader(ambiguous_path)
@@ -647,10 +686,6 @@ local function confirm_export(picker)
     pump(function() return not shelf.mp_export_job end)
     return path,shelf._mp_export_result
 end
-local function bytes(path)
-    local file=assert(io.open(path,'rb'))
-    local body=file:read('*a');file:close();return body
-end
 local imported_bytes=bytes(imported_path)
 local picker=export_picker(imported_menu,imported_menu.item_table[1])
 UI:close(picker)
@@ -705,7 +740,7 @@ local copied,copy_result=confirm_export(export_picker(results,matches[1]))
 assert(copy_result and bytes(copied)==bytes(epub_path),'EPUB export did not copy the exact saved version')
 UI:close(copy_result)
 UI:close(results)
-assert(os.remove(head.selector.path) and os.remove(epub_path) and os.remove(copied) and os.remove(html_export))
+assert(os.remove(head.selector.path) and os.remove(copied) and os.remove(html_export))
 assert(network[0]==0 and bytes(imported_path)==imported_bytes)
 print('PASS: downloaded articles hold exports exact catalog-free HTML or EPUB; stale picker, account and replacement refused; no requests')
 local stale_group=groups.item_table[own_index]
@@ -781,7 +816,16 @@ do
     if original_size then G_reader_settings:saveSetting('items_per_page',original_size)
     else G_reader_settings:delSetting('items_per_page') end
 end
+do
+    local epub_head=assert(versions.capture(imported.cache_dir,imported_key))
+    assert(versions.publish(epub_head,epub_name))
+    local epub_reader=open_focus_reader(epub_path)
+    check_replaced_current_article(epub_reader,1)
+    epub_reader:onClose(false)
+    assert(os.remove(epub_head.selector.path) and os.remove(epub_path))
+end
 assert(network[0]==0)
+print('PASS: the offline reader kept its exact page after same-path HTML, legacy HTML and EPUB replacements')
 print('PASS: page navigation cancels stale searches, account scans, article opens and export intent; offline workers made zero requests')
 print('PASS: last downloaded article resumes the exact saved version and page')
 print('PASS: native Downloaded books settings -> offline accounts and articles; cross-account-list search, pagination, cancellation and ownership')
