@@ -72,7 +72,7 @@ for index=1,25 do link(('CB_SearchPage%02d'):format(index),('Batch example %02d'
 local path=fixture('本机Ｆｉｌｅ.txt')
 link(book_id,'ＫＯＲＥＡＤＥＲ 测试原书 Alpha',path)
 local missing=fixture('MissingSearchFixture.txt')
-link('CB_SearchMissing','Missing search title',missing)
+link('CB_SearchUnavailable','Missing search title',missing)
 assert(os.remove(missing))
 
 local view,menu
@@ -119,6 +119,16 @@ end
 local function single_match()
     assert(#menu.item_table==1 and menu.item_table[1].entry.book_id==book_id,'search did not find the expected original')
 end
+local function close_recovery(title,saved_path)
+    local details=assert(menu._shelf_popup,'no local original recovery details')
+    assert(details.title==title and details.text:find(saved_path,1,true)
+        and details.text:find(tr('Move the original file back to this location and select it again. If you replaced the file, link it again from the book details.'),1,true),
+        'recovery details omitted the registered location or next action')
+    UI:forceRePaint()
+    UI:close(details)
+    assert(not menu._shelf_popup and view._shelf_popup==menu and not host.ui.document,
+        'recovery details did not return to the original list')
+end
 
 browse()
 assert(#menu.item_table==21 and menu.item_table[1].entry.book_id=='CB_SearchPage01')
@@ -157,8 +167,12 @@ submit('ＫＯＲＥＡＤＥＲ file','cb_searchspecial')
 single_match()
 local stale_row=menu.item_table[1]
 submit('cb_searchspecial','missing search title')
-assert(#menu.item_table==1 and menu.item_table[1].text==tr('No matching linked local originals.')
-    and menu.item_table[1].select_enabled==false,'search returned a missing original')
+assert(#menu.item_table==1 and menu.item_table[1].entry and menu.item_table[1].entry.book_id=='CB_SearchUnavailable'
+    and menu.item_table[1].mandatory==tr('Unavailable'),'search did not surface the missing original')
+select(function(row) return row.entry and row.entry.book_id=='CB_SearchUnavailable' end)
+close_recovery('Missing search title',missing)
+assert(Original.snapshot(host,'CB_SearchUnavailable').path==missing and not Original.resolve(host,'CB_SearchUnavailable'),
+    'unavailable original guidance modified the saved association')
 menu:onMenuSelect(stale_row)
 assert(not host._cached_chapter_open and not host.ui.document,'a retired search row opened the book')
 submit('missing search title','BATCH example')
@@ -195,6 +209,11 @@ UI:close(menu)
 browse()
 submit('','本机file')
 single_match()
+local parked=path..'.fixture'
+assert(os.rename(path,parked))
+select(function(row) return row.entry and row.entry.book_id==book_id end)
+close_recovery('ＫＯＲＥＡＤＥＲ 测试原书 Alpha',path)
+assert(os.rename(parked,path))
 select(function(row) return row.entry and row.entry.book_id==book_id end)
 local Reader=require('apps/reader/readerui')
 pump(function() return Reader.instance and Reader.instance.weread and Reader.instance.document.file==path end,
@@ -204,4 +223,4 @@ assert(reader.weread._personal_original_local_only==path and not reader.weread:d
     'matched original acquired a cloud book identity')
 assert(requests()==baseline,'local original search or reading made a network request')
 reader:onClose()
-print('PASS: offline linked original search, result paging, browse restore and account guards in native KOReader')
+print('PASS: offline linked original search, recovery, exact restore, paging and account guards in native KOReader')

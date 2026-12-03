@@ -65,6 +65,9 @@ end
 text_file(missing,'fixture');text_file(stale,'fixture')
 assert(Original.remember(host,'CB_AMissing',assert(Upload.capture(missing))))
 assert(Original.remember(host,'CB_AStale',assert(Upload.capture(stale))))
+local unsafe=Original.snapshot(host,'CB_AMissing')
+unsafe.path=home..'/../MissingOriginal.txt'
+assert(library:putProfileState('personal_original_pdf:CB_AUnsafe',unsafe))
 assert(os.remove(missing))
 
 local view,menu
@@ -86,7 +89,7 @@ local function browse()
     menu=assert(view._shelf_popup)
 end
 browse()
-assert(menu.title==tr('Linked local originals') and #menu.item_table==21,'first batch did not contain 20 verified associations')
+assert(menu.title==tr('Linked local originals') and #menu.item_table==21,'first batch did not contain 20 associations')
 local function item(accept)
     for index,row in ipairs(menu.item_table) do if accept(row) then return row,index end end
 end
@@ -97,16 +100,25 @@ local function select(row,index)
     menu:onMenuSelect(row)
     pump(function() return not host._cached_chapter_open end)
 end
-assert(not item(function(row) return row.entry and row.entry.book_id=='CB_AMissing' end),'missing file was listed')
+local unavailable,missing_index=item(function(row) return row.entry and row.entry.book_id=='CB_AMissing' end)
+assert(unavailable and unavailable.text=='MissingOriginal.txt' and unavailable.mandatory==tr('Unavailable'),
+    'the missing original did not show its saved name and status')
+assert(not item(function(row) return row.entry and row.entry.book_id=='CB_AUnsafe' end),'an invalid path entered the original list')
+local function close_recovery(pathname)
+    local recovery=assert(menu._shelf_popup,'missing file opened without recovery guidance')
+    assert(not host.ui.document and view._shelf_popup==menu and recovery.text:find(pathname,1,true),
+        'recovery did not display the stored location in the original list')
+    UI:close(recovery)
+end
+select(unavailable,missing_index)
+close_recovery(missing)
 local replaced,index=item(function(row) return row.entry and row.entry.book_id=='CB_AStale' end)
 assert(replaced and os.rename(stale,stale..'.fixture'))
 text_file(stale,'fixture')
-local previous_info,notice=host.showInfo
-host.showInfo=function(_,value) notice=value end
 select(replaced,index)
-host.showInfo=previous_info
-assert(not host.ui.document and view._shelf_popup==menu and notice==tr('The local original file is unavailable or has changed.'),
-    'replaced local file was opened or hid the original list')
+close_recovery(stale)
+assert(Original.snapshot(host,'CB_AStale').path==stale and not Original.resolve(host,'CB_AStale'),
+    'showing recovery guidance rebound the modified original')
 select(item(function(row) return row.text==tr('More results') end))
 local open=item(function(row) return row.entry and row.entry.book_id==id end)
 assert(open and open.text=='合成原文件本机书名','second batch did not read the locally saved title')
@@ -126,6 +138,8 @@ host.settings:flush()
 select(open,target)
 assert(not host.ui.document,'returning to the account authorized an old row')
 browse()
+local changed_row=item(function(row) return row.entry and row.entry.book_id=='CB_AStale' end)
+assert(changed_row and changed_row.mandatory==tr('Unavailable'),'a new scan did not mark the replaced file unavailable')
 select(item(function(row) return row.text==tr('More results') end))
 select(item(function(row) return row.entry and row.entry.book_id==id end))
 local Reader=require('apps/reader/readerui')
@@ -167,7 +181,7 @@ assert(not host.ui.document and host._book_detail_view==detail,'a retired confir
 prompt=try_read()
 assert(os.rename(path,path..'.waiting'))
 text_file(path,'synthetic replacement')
-notice=nil;previous_info=host.showInfo
+local previous_info,notice=host.showInfo
 host.showInfo=function(_,value) notice=value end
 prompt.ok_callback()
 host.showInfo=previous_info

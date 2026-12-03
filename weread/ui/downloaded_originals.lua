@@ -8,14 +8,6 @@ local Text=require('weread.lib.utf8_text')
 local _=require('weread.lib.plugin_util').tr
 local M={}
 
-local function same_record(a,b)
-    if not a or a.path~=b.path then return false end
-    for field,value in pairs(b.identity) do
-        if a.identity[field]~=value then return false end
-    end
-    return true
-end
-
 function M.open(host,view,current)
     local library,settings=host.library_db,host.settings
     local account=library:accountKey()
@@ -44,28 +36,37 @@ function M.open(host,view,current)
     end
     local function open_entry(entry)
         work(function()
-            local path=Original.resolve(host,entry.book_id,entry.record)
-            if path then return {path=path,stamp=Open.stamp(path)} end
+            local path=entry.record.path
+            local stamp=Open.stamp(path)
+            if stamp and Original.resolve(host,entry.book_id,entry.record)==path and Open.stamp(path)==stamp then
+                return {path=path,stamp=stamp}
+            end
+            return {}
         end,function(proof)
-            if type(proof)~='table' or not proof.stamp or proof.stamp~=Open.stamp(proof.path)
-                or not same_record(Original.snapshot(host,entry.book_id),entry.record) then
+            if type(proof)~='table' or not Original.matches_record(host,entry.book_id,entry.record) then
                 host:showInfo(_('The local original file is unavailable or has changed.'));return
             end
-            Original.open(host,proof.path,entry.book_id)
+            if proof.path==entry.record.path and proof.stamp and proof.stamp==Open.stamp(proof.path) then
+                return Original.open(host,proof.path,entry.book_id)
+            end
+            local guidance=_('Move the original file back to this location and select it again. If you replaced the file, link it again from the book details.')
+            return Popup.show(menu,require('ui/widget/textviewer'):new{
+                title=entry.title or entry.name,text=entry.record.path..'\n\n'..guidance,
+            })
         end)
     end
     local function render(result,state,index)
         local items={}
         if index>1 then items[#items+1]={text=_('Previous results'),batch=index-1} end
-        for _,entry in ipairs(result.items) do
+        for _index,entry in ipairs(result.items) do
             local name=entry.name
-            items[#items+1]={text=entry.title or name,entry=entry,
+            items[#items+1]={text=entry.title or name,entry=entry,mandatory=entry.unavailable and _('Unavailable') or nil,
                 post_text=entry.title and entry.title~=name and Protocol.utf8_substr(name,60) or nil}
         end
         state.cursors[index+1]=result.after
         if result.after then items[#items+1]={text=_('More results'),batch=index+1} end
         if #items==0 then
-            local empty=_(state.query=='' and 'No readable linked local originals.' or 'No matching linked local originals.')
+            local empty=_(state.query=='' and 'No linked local originals.' or 'No matching linked local originals.')
             if not menu then host:showInfo(empty);return end
             items[1]={text=empty,select_enabled=false}
         end
@@ -96,7 +97,10 @@ function M.open(host,view,current)
         local goto_page=menu.onGotoPage
         menu.onGotoPage=function(widget,page,...)
             -- Cancel even when the user returns to this page before the worker finishes.
-            if widget.page~=page then Open.cancel(host,widget) end
+            if widget.page~=page then
+                Open.cancel(host,widget)
+                Popup.close(widget)
+            end
             return goto_page(widget,page,...)
         end
         local closed=menu.onCloseWidget
@@ -144,7 +148,7 @@ function M.open(host,view,current)
             render(result,state,index)
         end)
     end
-    if not account or not scope then host:showInfo(_('No readable linked local originals.'));return false end
+    if not account or not scope then host:showInfo(_('No linked local originals.'));return false end
     return load(browse,1)
 end
 

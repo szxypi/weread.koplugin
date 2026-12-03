@@ -257,15 +257,15 @@ function M.list(host,account,after,query)
             if Text.valid(title,1024) then entry.title=title end
         end
     end
-    local function verify(entry)
+    local function collect(entry)
         local record=entry.record
         if not M.local_only_path(routing,record.path) then return end
         local captured,file=pcall(Model.capture_original,record.path)
-        if not captured or not file or not same_original(record,file) then return end
+        local unavailable=not (captured and file and same_original(record,file))
         local identity=record.identity
-        items[#items+1]={book_id=entry.book_id,name=file.name,title=entry.title,record={path=record.path,identity={
-            mode=identity.mode,dev=identity.dev,ino=identity.ino,size=identity.size,modification=identity.modification,
-        }}}
+        items[#items+1]={book_id=entry.book_id,name=entry.name,title=entry.title,unavailable=unavailable,
+            record={path=record.path,identity={mode=identity.mode,dev=identity.dev,ino=identity.ino,
+                size=identity.size,modification=identity.modification}}}
         return #items<=limit
     end
     local function matches_query(entry)
@@ -278,16 +278,19 @@ function M.list(host,account,after,query)
     local function search_batch()
         fill_titles(candidates)
         for _,entry in ipairs(candidates) do
-            if matches_query(entry) and verify(entry)==false then return false end
+            if matches_query(entry) and collect(entry)==false then return false end
         end
         candidates={}
     end
     local ok=library:visitProfileStateRange(account,after and key(after) or prefix,last,function(name,record)
         local id=name:sub(#prefix+1)
-        local filename=type(record.path)=='string' and record.path:match('[^/]+$')
-        if key(id)~=name or type(record.identity)~='table' or not Model.accepts_name(filename) then return end
+        local filename=Model.original_name(record.path)
+        local identity=record.identity
+        if key(id)~=name or not filename or type(identity)~='table' or identity.mode~='file'
+            or type(identity.dev)~='number' or type(identity.ino)~='number'
+            or type(identity.size)~='number' or identity.size<1 or type(identity.modification)~='number' then return end
         local entry={book_id=id,name=filename,record=record}
-        if not terms then return verify(entry) end
+        if not terms then return collect(entry) end
         -- Look up titles in bounded groups and touch only matching files.
         candidates[#candidates+1]=entry
         if #candidates==limit then return search_batch() end

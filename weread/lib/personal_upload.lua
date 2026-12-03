@@ -26,13 +26,17 @@ function M.accepts_name(name)
     local stem=name:sub(1,#name-#extension-1)
     return stem~='' and not stem:match('^%s*$')
 end
-function M.capture_original(path,lfs)
+function M.original_name(path)
     if type(path)~='string' or #path>4096 or path:sub(1,1)~='/' or path:find('[%z%c]')
         or path:find('//',1,true) or Protocol.utf8_substr(path,#path+1)~=path then return nil end
     for part in path:gmatch('[^/]+') do if part=='.' or part=='..' then return nil end end
     local name=path:match('([^/]+)$');if not M.accepts_name(name) then return nil end
     local extension=name:match('%.([A-Za-z0-9]+)$')
-    local stem=name:sub(1,#name-#extension-1)
+    return name,name:sub(1,#name-#extension-1)
+end
+function M.capture_original(path,lfs)
+    local name,stem=M.original_name(path)
+    if not name then return nil end
     lfs=lfs or require('libs/libkoreader-lfs')
     local info=lfs.symlinkattributes(path)
     if type(info)~='table' or info.mode~='file' or info.dev==nil or info.ino==nil
