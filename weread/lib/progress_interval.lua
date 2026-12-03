@@ -127,16 +127,20 @@ function M:_begin(minutes)
                     -- Renewal may have checkpointed the page just compared. An unrelated
                     -- position staged during the read must wait for a fresh decision.
                     local unchanged=sync:cloud_choice_current(before_read,baseline)
+                    local saved,err
                     if baseline.source_dispatch or pending and (baseline.pending_upload_account~=baseline.account
                         or not unchanged and not Readback.same_intent(pending,position)) then
+                        err='reading state changed'
+                    else
+                        self.cycle=nil;sync.dirty=false
+                        local verified_reason=context.book_id:sub(1,3)=='CB_' and 'cb_interval_positions_match' or 'interval_positions_match'
+                        saved,err=pcall(sync._mark_verified,sync,context.book_id,verified_reason,position,remote,nil,baseline)
+                    end
+                    if not saved and err=='reading state changed' then
                         self:halt()
                         sync:_clear_verified('interval_local_intent_changed',true)
                         sync.state='unverified'
-                        return
-                    end
-                    self.cycle=nil;sync.dirty=false
-                    local verified_reason=context.book_id:sub(1,3)=='CB_' and 'cb_interval_positions_match' or 'interval_positions_match'
-                    if not pcall(sync._mark_verified,sync,context.book_id,verified_reason,position,remote,nil,baseline) then
+                    elseif not saved then
                         sync:_sync_save_failed(cycle.scope)
                     end
                     return

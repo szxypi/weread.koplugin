@@ -138,7 +138,8 @@ f.sync.settings.patch_reading_state=function(_self,id,_patch,_durable,expected)
 end
 f.complete()
 expect(f.values.books['900001'].source_dispatch==newer and not f.sync.verified and not f.sync.interval.cycle
-    and #f.reads==4,'timed recovery overwrote a newer dispatch or retained upload authority')
+    and not f.sync.lifecycle_checkpoint_pending and #f.reads==4,
+    'timed recovery overwrote a newer dispatch, retained upload authority or queued a stale checkpoint retry')
 f=fixture();f.values.sync.upload_interval_minutes=1
 f.sync:_mark_verified('900001','synthetic',f.position,{book_id='900001',chapter_uid=11,chapter_idx=0,chapter_offset=1000,percent=37})
 f.clock=160;tick=assert(f.sync.interval.task);f.tasks[tick]=nil;tick()
