@@ -4335,15 +4335,20 @@ local function choose_paused_chapter(host,book,view,origin)
     return true
 end
 
-local function choose_saved_eink(host,book,view,origin)
+local function choose_saved_eink(host,book,view,origin,on_empty)
     local owner=view or origin and origin.owner
     if not owner or view and (host._book_detail_view~=view or view._detail_closed)
         or origin and (host.shelf_view~=origin.owner or not origin.current()) then return false end
     local id=ShelfSnapshot.persisted_id(book)
-    if not id or not (origin and origin.native_cached or host.nativeChapterCachePresent and host:nativeChapterCachePresent(id)) then return false end
+    if not id then return false end
+    local ready=origin and origin.native_cached
+    local directory
+    if not ready and host.nativeChapterCachePresent then ready,directory=host:nativeChapterCachePresent(id) end
+    if not ready and not (directory and on_empty) then return false end
     return require('weread.ui.native_direct_reading').start(host,book,owner,{
         cached=true,shelf_current=not view and origin.current or nil,
         offline_notice='The standard download is unavailable. Choose a saved E-Ink chapter.',
+        on_catalog_unavailable=not ready and on_empty or nil,
     })
 end
 
@@ -4354,16 +4359,21 @@ function M:readCachedCopy(record,view,origin)
     return self:openCachedReading(record,view,origin,{prefer_exact=true},function(reason,uid,catalog,index)
         local function unavailable()
             if choose_paused_chapter(self,record,view,origin) then return true end
-            if origin and origin.saved_eink_fallback and choose_saved_eink(self,record,view,origin) then return true end
-            if reason=='resume_not_cached' then return require('weread.ui.missing_resume').show(self,id,view,uid,origin) end
             local function no_copy()
                 self:showInfo(_(reason=='ambiguous_cache'
                     and 'No verifiable cached chapter is available. The old files and notes are kept. Download the chapter again.'
                     or reason=='damaged_cache' and unreadable_epub_message or 'No cached file.'))
                 return false
             end
-            return require('weread.ui.retained_chapters').offer(self,record,view or origin and origin.owner,
-                origin and origin.current,no_copy) or no_copy()
+            local function after_eink()
+                if reason=='resume_not_cached' then return require('weread.ui.missing_resume').show(self,id,view,uid,origin) end
+                return require('weread.ui.retained_chapters').offer(self,record,view or origin and origin.owner,
+                    origin and origin.current,no_copy) or no_copy()
+            end
+            if origin and origin.saved_eink_fallback and choose_saved_eink(self,record,view,origin,function()
+                after_eink();return true
+            end) then return true end
+            return after_eink()
         end
         if require('weread.ui.checkpoint_reading').resume(self,record,uid,view,origin,unavailable,catalog,index) then return true end
         return unavailable()
@@ -4414,22 +4424,23 @@ function M:startBookReading(book, view, origin, options)
     local stored=options.record
     if stored==nil then stored=self.settings:get_book(id) end
     local latest = stored or book
-    local function fallback(reason,uid)
+    local function fallback(reason,uid,tried_eink)
         local online=book_link_connected(self)
         local exact=online and require('weread.lib.shelf_source').web_access(self.settings)~=nil
         local shelf_view=origin and origin.owner
         local owner=view or shelf_view
         local selected_id=ShelfSnapshot.persisted_id(book)
-        local saved_eink
+        local saved_eink,eink_directory
         if owner and (not options.standard or origin and origin.saved_eink_fallback)
             and selected_id and selected_id==ShelfSnapshot.persisted_id(latest)
             and require('weread.lib.native_position_protocol').id(selected_id) then
             local native=not options.standard and online and (not exact or prefer_eink_chapters(self,latest,reason))
                 and has_native_read_access(self.settings)
-            saved_eink=not native and self.nativeChapterCachePresent and self:nativeChapterCachePresent(selected_id)
-            local saved_native=not options.standard and saved_eink and (not exact
+            if not native and self.nativeChapterCachePresent then saved_eink,eink_directory=self:nativeChapterCachePresent(selected_id) end
+            local prefer_saved=not options.standard and (not exact
                 or origin and origin.allow_saved_native and not self:bookRecordHasDownload(stored))
-            if native or saved_native then
+            local probe=prefer_saved and eink_directory and not saved_eink and not tried_eink
+            if native or prefer_saved and saved_eink or probe then
                 local account=self.library_db and self.library_db:accountKey()
                 if not stored or stored._library_account_key and stored._library_account_key~=account then
                     latest=store_book_record(self,book,selected_id)
@@ -4447,8 +4458,12 @@ function M:startBookReading(book, view, origin, options)
                     end
                 end
                 return require('weread.ui.native_direct_reading').start(self,latest,owner,{
-                    cached=saved_native,cloud_chapter=native,shelf_current=not view and origin.current or nil,
+                    cached=not native,cloud_chapter=native,shelf_current=not view and origin.current or nil,
                     standard_read=standard_read,
+                    on_catalog_unavailable=probe and function()
+                        fallback(reason,uid,true)
+                        return true
+                    end or nil,
                 })
             end
         end
@@ -4482,15 +4497,22 @@ function M:startBookReading(book, view, origin, options)
             return Retained.offer(self,latest,owner,origin and origin.current,after_retained) or after_retained()
         end
         local cached_fallback
-        if paused or reason=='resume_not_cached' or saved_eink or original or owner and Retained.may_have_copies(self,latest) then
+        if paused or reason=='resume_not_cached' or saved_eink or eink_directory and not tried_eink or original
+            or owner and Retained.may_have_copies(self,latest) then
             cached_fallback=function(on_empty)
                 if paused and choose_paused_chapter(self,latest,view,origin) then return true end
                 if reason=='resume_not_cached' and require('weread.ui.missing_resume').show(self,id,view,uid,origin,original) then return true end
-                if saved_eink and choose_saved_eink(self,latest,view,origin) then return true end
                 local function after_retained()
                     if not try_original(on_empty) and on_empty then on_empty() end
                 end
-                return Retained.offer(self,latest,owner,origin and origin.current,after_retained) or try_original(on_empty)
+                local function later()
+                    return Retained.offer(self,latest,owner,origin and origin.current,after_retained) or try_original(on_empty)
+                end
+                if (saved_eink or eink_directory and not tried_eink) and choose_saved_eink(self,latest,view,origin,function()
+                    if not later() and on_empty then on_empty() end
+                    return true
+                end) then return true end
+                return later()
             end
         end
         return Reading.start(self,latest,view,origin,cached_fallback)

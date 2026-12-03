@@ -68,6 +68,7 @@ def main():
                                                stage.get('unproved_estimated_position_rejected') is True and
                                                stage.get('stale_pending_epub_rejected') is True and
                                                stage.get('resumed_native_offline_reminder') is True and
+                                               stage.get('resumed_native_reminder_after_index_recovery') is True and
                                                stage.get('resumed_equivalent_native_offline_reminder') is True and
                                                stage.get('advanced_equivalent_native_offline_reminder') is True and
                                                stage.get('cancelled_native_unsent_position') is True and

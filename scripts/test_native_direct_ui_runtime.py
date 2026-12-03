@@ -129,11 +129,16 @@ def verify_index_recovery(path, cached):
     archive_inode = path.stat().st_ino
     cached('capture-index-recent')
 
-    for case in ('missing-index', 'missing-index-library', 'index-shelf', 'index-detail'):
+    for case in ('missing-index', 'missing-index-library', 'index-shelf', 'index-detail', 'index-quick-read'):
         entry.unlink()
         cached(case)
         assert entry.read_bytes() == index
         assert path.stat().st_ino == archive_inode and path.read_bytes() == archive
+
+    cached('index-home-seed')
+    entry.unlink()
+    cached('index-home')
+    assert entry.read_bytes() == index
 
     entry.unlink()
     for file, original, damaged, case in (
@@ -145,6 +150,7 @@ def verify_index_recovery(path, cached):
         cached(case)
         if file == backup:
             cached('index-shelf-corrupt')
+            cached('index-quick-corrupt')
         assert not entry.exists() and file.read_bytes() == damaged
         file.write_bytes(original)
 

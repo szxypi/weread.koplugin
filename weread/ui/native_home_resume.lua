@@ -273,7 +273,7 @@ local function open(host,book,id,view,view_current,detail)
         local file_id=pointer.entry.file_id
         if not Cache.valid_entry(pointer.entry,id,scope.vid) or type(file_id)~='string' or #file_id~=64
             or not file_id:match('^[a-f0-9]+$') then return {error='invalid_pointer'} end
-        local value=Cache.open(host.settings,scope.vid,id,pointer.entry,current,false,has_backup)
+        local value=Cache.open(host.settings,scope.vid,id,pointer.entry,current,false,has_backup,true)
         if value and value.file_id==file_id then return value end
         if has_backup then
             local rows=Cache.list(host.settings,scope.vid,id,current,pointer.entry.chapter_uid,function(candidate)

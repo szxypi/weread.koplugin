@@ -486,8 +486,8 @@ local function verified(lfs,dir,path,key,wanted)
     end
 end
 
-local function recovery_context(settings,current)
-    return {settings=settings,current=current,remaining=RECOVERY_BUDGET,copies=32,recent={}}
+local function recovery_context(settings,current,accept)
+    return {settings=settings,current=current,remaining=RECOVERY_BUDGET,copies=32,recent={},accept=accept}
 end
 
 local function legacy_recovery(lfs,book_dir,dir,book_id,account,key,copy,repair)
@@ -532,6 +532,7 @@ local function repair_entry(lfs,book_dir,dir,key,copy,book_id,account,repair,cha
         entry=legacy_recovery(lfs,book_dir,dir,book_id,account,key,copy,repair)
     end
     if not entry or chapter_set and chapter_set[entry.chapter_uid]~=true
+        or repair.accept and not repair.accept(entry)
         or book_dir:match('[^/]+$')~=Crypto.sha256_hex('native-direct-book\0'..entry.book_id) then return end
     local path=dir..'/'..filename(entry.book_id,entry.chapter_uid)
     local file=mode(lfs,path)
@@ -556,7 +557,8 @@ local function repair_entry(lfs,book_dir,dir,key,copy,book_id,account,repair,cha
         local actual_bytes,actual_digest=digest_file(lfs,path,repair.current)
         if actual_bytes~=size or actual_digest~=digest then return end
         local identity=archive_identity(path,entry.book_id,entry.chapter_uid,entry.book_version,entry.text_digest)
-        if not identity or entry.file_id and identity.file_id~=entry.file_id or not current() then return end
+        if not identity or entry.file_id and identity.file_id~=entry.file_id
+            or repair.file_id and identity.file_id~=repair.file_id or not current() then return end
         return publish_entry(lfs,dir,entry,account,function()
             return current() and sync_file(path) and sync_file(receipt) and sync_directory(dir) and current()
         end)
@@ -988,13 +990,22 @@ local function verify_open(settings,account,lfs,book_dir,dir,entry,current,text_
         missing_images=entry.missing_images,file_id=identity.file_id},text,digest
 end
 
-local function open_entry(settings,account,book_id,entry,current,read_catalog)
+local function open_entry(settings,account,book_id,entry,current,read_catalog,recover_missing)
     if not valid_entry(entry,book_id,account) or type(current)~='function' or current()~=true then return nil end
     local lfs,book_dir=existing_book_dir(settings,account,book_id)
     if not lfs then return nil end
     local dir=book_dir..'/'..name_of(entry);local attr=mode(lfs,dir)
     if not attr or attr.mode~='directory' or mode(lfs,dir..'/'..RETIRING) then return nil end
-    local snapshot=open_snapshot(lfs,dir,dir..'/'..filename(book_id,entry.chapter_uid))
+    local path=dir..'/'..filename(book_id,entry.chapter_uid)
+    local snapshot=open_snapshot(lfs,dir,path)
+    if not snapshot and recover_missing and hash(entry.file_id) then
+        local payload=entry_payload(entry)
+        local repair=recovery_context(settings,current,function(candidate) return entry_payload(candidate)==payload end)
+        repair.file_id=entry.file_id
+        if repair_entry(lfs,book_dir,dir,entry.key,entry.copy,book_id,account,repair) then
+            snapshot=open_snapshot(lfs,dir,path)
+        end
+    end
     if not snapshot then return nil end
     local actual=read_entry(lfs,dir,entry.key,entry.copy,book_id,account)
     if not actual or entry_payload(actual)~=entry_payload(entry) then return nil end
@@ -1006,8 +1017,8 @@ end
 
 -- Callers that also need the chapter identity can take the verified entry
 -- from this same check, including the catalog reference it compared.
-function M.open(settings,account,book_id,entry,current,with_entry,bind_rendered)
-    local lfs,book_dir,dir,actual,ref,snapshot=open_entry(settings,account,book_id,entry,current,with_entry)
+function M.open(settings,account,book_id,entry,current,with_entry,bind_rendered,recover_missing)
+    local lfs,book_dir,dir,actual,ref,snapshot=open_entry(settings,account,book_id,entry,current,with_entry,recover_missing)
     if not lfs then return nil end
     local opened,rendered=verify_open(settings,account,lfs,book_dir,dir,actual,current,bind_rendered and RENDER_LIMIT or nil)
     if not opened or not same_open(snapshot,open_snapshot(lfs,dir,opened.path)) then return nil end
@@ -1127,10 +1138,17 @@ end
 -- reminder recorded the same rendered XHTML, not just the same source text.
 function M.open_reminder(settings,account,record,current)
     if type(record)~='table' or not hash(record.key) or not NativeProtocol.integer(record.copy,0,M.MAX_COPIES-1)
-        or type(record.chapter_uid)~='string' or NativeProtocol.id(record.chapter_uid)~=record.chapter_uid then return end
-    local _,dir=existing_book_dir(settings,account,record.book_id)
-    if not dir then return end
-    local path=dir..'/'..name_of(record)..'/'..filename(record.book_id,record.chapter_uid)
+        or type(record.chapter_uid)~='string' or NativeProtocol.id(record.chapter_uid)~=record.chapter_uid
+        or type(current)~='function' or current()~=true then return end
+    local lfs,book_dir=existing_book_dir(settings,account,record.book_id)
+    if not lfs then return end
+    local dir=book_dir..'/'..name_of(record)
+    local path=dir..'/'..filename(record.book_id,record.chapter_uid)
+    if not mode(lfs,dir..'/entry.txt') and hash(record.file_id) then
+        local repair=recovery_context(settings,current,function(candidate) return matches_reminder(candidate,record) end)
+        repair.file_id=record.file_id
+        repair_entry(lfs,book_dir,dir,record.key,record.copy,record.book_id,account,repair)
+    end
     local has_render=hash(record.render_sha256)
     local entry,opened,digest=M.identify(settings,account,path,current,true,has_render)
     if matches_reminder(entry,record) and entry.file_id==record.file_id and (not has_render or digest==record.render_sha256) then

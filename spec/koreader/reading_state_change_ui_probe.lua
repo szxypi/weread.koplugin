@@ -923,12 +923,16 @@ local ok,reason=pcall(function()
         expect(Store.save(plugin.library_db,settings,scope,entry,record.xpointer,live,invalid,23.5))
         dialog=prompt(original_reader.weread)
         connected=true
+        local index=file.path:match('^(.*)/[^/]+$')..'/entry.txt'
+        expect(os.remove(index))
         dialog.ok_callback();dialog.ok_callback()
         local function at_reminder()
             local current=Reader.instance
             return current and current.document.file==path and current.document:isXPointerInCurrentPage(record.xpointer)
         end
         wait(at_reminder)
+        expect(require('libs/libkoreader-lfs').attributes(index,'mode')=='file')
+        report.resumed_native_reminder_after_index_recovery=true
         local opened=assert(Reader.instance)
         local active=assert(opened.weread)
         expect(opened:getCurrentPage()>1 and state().requests==requests and protected_departure)
