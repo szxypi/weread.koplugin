@@ -7,6 +7,7 @@ G_reader_settings=require('luasettings'):open(home..'/settings.reader.lua');G_de
 G_reader_settings:saveSetting('extra_plugin_paths',{home..'/plugins'})
 local Device=require('device');require('document/canvascontext'):init(Device)
 local json=require('json');local input=json.decode(assert(io.stdin:read('*a')))
+if input.recover_note_index then assert(dofile(assert(arg[1])..'/spec/koreader/offline_network_guard.lua')()) end
 local settings=require('weread.lib.settings'):new()
 settings:set('account',{user_vid=input.credentials.vid,name='Synthetic',login_method='qr'})
 settings:set('cookies',{wr_vid = input.credentials.vid,wr_skey = 'synthetic-web-access'});settings:flush()
@@ -148,6 +149,99 @@ if input.close_for_resume then
         return started
     end
 end
+local function prepare_note_recovery()
+    local Cache=require('weread.lib.native_direct_cache')
+    local lfs=require('libs/libkoreader-lfs')
+    local sha256=require('weread.lib.crypto').sha256_hex
+    local function directory(path) return assert(path:match('^(.+)/[^/]+$')) end
+    local function write(path,bytes)
+        local output=assert(io.open(path,'wb'));assert(output:write(bytes));assert(output:close())
+    end
+    local function read(path)
+        local file=assert(io.open(path,'rb'));local bytes=assert(file:read('*a'));assert(file:close());return bytes
+    end
+    local function live() return host.settings:auth_scope_matches(scope) end
+    local target=assert(Cache.identify(host.settings,scope.vid,input.repair_path,live))
+    local target_dir=directory(input.repair_path)
+    local book_dir=directory(target_dir)
+    local catalog=assert(target.source_catalog_sha256)
+    local other_catalog=sha256('synthetic alternate note catalog')
+    local draft=input.recover_note_index=='draft'
+    local foreign,ordered={},{}
+    for index=1,33 do
+        local body='<html><body><p>Other note source '..index..'</p></body></html>'
+        local version=target.book_version+(index<=11 and 1 or 0)
+        local reading_catalog=index>11 and index<=22 and other_catalog or catalog
+        local chapter_idx=target.chapter_idx+(draft and index>22 and index<=32 and 1 or 0)
+        local source_sha=draft and index>22 and target.source_sha256 or sha256(body)
+        local copy=assert(Cache.publish(host.settings,scope.vid,{book_id=target.book_id,title='Fixture',author='Fixture'},
+            {chapterUid=target.chapter_uid,chapterIdx=chapter_idx,title='Fixture',catalog_order=target.catalog_order,
+                catalog_count=target.catalog_count,catalog_prev=target.catalog_prev,catalog_next=target.catalog_next},
+            {book_id=target.book_id,chapter_uid=target.chapter_uid,book_version=version,source_sha256=source_sha,
+                catalog_sha256=reading_catalog,reading_catalog_sha256=reading_catalog,missing_images=0,xhtml=body,assets={},
+                css='',source_channel='eink',coordinate_source_authoritative=false},live))
+        local dir=directory(copy.path)
+        assert(dir~=target_dir and os.remove(dir..'/entry.txt'))
+        if index==33 then
+            write(dir..'/entry-recovery.txt','truncated')
+        elseif index>22 and not draft then
+            local ref=dir..'/catalog.txt'
+            local payload=assert(read(ref):match('^(.-)catalog_digest='))
+            payload=payload:gsub('\ncatalog='..catalog..'\n','\ncatalog='..other_catalog..'\n')
+            write(ref,payload..'catalog_digest='..sha256(payload)..'\n')
+        end
+        local name=assert(dir:match('/([^/]+)$'))
+        assert(not foreign[name]);foreign[name]=true;ordered[#ordered+1]=name
+    end
+    local damaged='truncated note target index'
+    if draft then assert(os.remove(target_dir..'/entry.txt')) else write(target_dir..'/entry.txt',damaged) end
+    local original_dir=lfs.dir
+    lfs.dir=function(path)
+        if path~=book_dir then return original_dir(path) end
+        local names={}
+        for _,name in ipairs(ordered) do names[#names+1]=name end
+        for name in original_dir(path) do if not foreign[name] then names[#names+1]=name end end
+        local index=0
+        return function() index=index+1;return names[index] end
+    end
+    return target,function()
+        lfs.dir=original_dir
+        local parked=home..'/note-foreign-'..input.recover_note_index
+        assert(lfs.mkdir(parked))
+        for _,name in ipairs(ordered) do
+            local dir=book_dir..'/'..name
+            assert(not lfs.attributes(dir..'/entry.txt'),'unrelated or unverified note index was repaired')
+            assert(os.rename(dir,parked..'/'..name))
+        end
+        assert(lfs.attributes(target_dir..'/entry.txt','mode')=='file')
+        if not draft then assert(read(target_dir..'/entry-corrupt-1.txt')==damaged) end
+    end
+end
+local finish_recovery
+if input.recover_note_index then
+    local target;target,finish_recovery=prepare_note_recovery()
+    if input.recover_note_index=='draft' then
+        local row=input.local_draft
+        row.source={book_id=target.book_id,chapter_uid=target.chapter_uid,chapter_idx=target.chapter_idx,
+            raw_sha256=target.source_sha256}
+        local owner={id=target.book_id,account=host.library_db:accountKey(),scope=scope,value={}}
+        assert(require('weread.ui.my_mark_navigation').start(host,owner,row,function() return true end,
+            target.source_sha256,true,true))
+        wait(function()
+            local reader=Reader.instance
+            if host.test_message or reader and reader.weread and reader.weread.test_message then return true end
+            if reader and reader.document and reader.document.file==input.repair_path then
+                local matches=reader.document:findAllText(row.markText,false,0,3,false,0)
+                return matches and #matches==1 and reader.document:isXPointerInCurrentPage(matches[1].start)
+            end
+        end)
+        assert(Reader.instance~=first and not Reader.instance.weread.test_message,
+            'unrelated recoverable copies used up the draft note index repair budget')
+        finish_recovery()
+        print('WEREAD_CROSS_NOTE='..json.encode{ok=true,recovered='draft'})
+        return
+    end
+end
 local choices={mark={'My cloud highlights','cross-mark','open_highlight'},
     thought={'My cloud thoughts','cross-thought','open_thought_quote'},
     bookmark={'My cloud bookmarks','cross-bookmark','open_bookmark'}}
@@ -266,6 +360,9 @@ if input.expect_failure then
     print('WEREAD_CROSS_NOTE='..json.encode{ok=true,kind=input.kind,offline=input.offline==true,failed_safely=true})
     return
 end
+if finish_recovery then
+    assert(not host.test_message,'unrelated recoverable copies used up the reader note index repair budget')
+end
 assert(not host.test_message,'cross chapter preparation failed: '..tostring(host.test_message))
 if input.expect_cancel then
     wait(function() return cancelled end)
@@ -285,6 +382,12 @@ wait(function()
 end)
 local second=Reader.instance;assert(not second.weread.test_message,'cross chapter position failed')
 assert(second~=first and second.document.file~=input.path and second.document:getCurrentPage()>2)
+if finish_recovery then
+    assert(second.document.file==input.repair_path,'note opened another chapter copy')
+    finish_recovery()
+    print('WEREAD_CROSS_NOTE='..json.encode{ok=true,recovered='reader'})
+    return
+end
 if close_upload then
     local state=close_upload
     local reminder=assert(state.pending.read(host.library_db,host.settings,scope,state.entry,function()

@@ -13,8 +13,10 @@ function cache.identify(_,_,path,current)
     if path=='/native/source' then return state.source end
     if path=='/native/target' then state.target_identifications=state.target_identifications+1;return state.target end
 end
-function cache.list(_,owner,book,current,uid)
+function cache.list(_,owner,book,current,uid,published_filter,recovery)
     assert(owner==scope.vid and book==source.book_id and uid==target.chapter_uid and current())
+    state.published_filter=published_filter
+    state.recovery_filter=recovery and recovery.matches
     return state.rows
 end
 function cache.open(_,_,_,entry,current,with_entry)
@@ -126,6 +128,14 @@ local function edition(changes)
     for key,value in pairs(changes) do copy[key]=value end
     return copy
 end
+fixture(false);resolve()
+local recovery=assert(state.recovery_filter)
+local legacy=with_no_sidecar(target)
+local reference={catalog_sha256='catalog',catalog_count=2}
+expect(recovery(target_without_ref)==true and recovery(legacy,'catalog',reference)==true)
+expect(recovery(legacy)==nil and recovery(edition{book_version=2},'catalog',reference)==false)
+expect(recovery(target_without_ref,'other',{catalog_sha256='other',catalog_count=2})==false)
+expect(recovery(legacy,'catalog',{catalog_sha256='catalog',catalog_count=3})==false)
 fixture(false);state.rows={edition{source_catalog_sha256='different'},edition{catalog_count=3}}
 result,why=resolve();expect(not result and why=='not_saved' and state.prepared==0)
 fixture(false);state.rows={target_without_ref,edition{source_sha256='other'}}
@@ -136,7 +146,7 @@ fixture(false);result,why=Target.resolve_saved({},settings,{},'41',
     {bookmarkId='point',type=0,chapterUid=3,range='15'},function() return true end)
 expect(not result and why=='not_saved' and state.prepared==0)
 fixture(false);state.rows={edition{book_id='9'},edition{chapter_uid='8'},target,edition{copy=1}};result=detached()
-expect(result and result.entry==target and state.prepared==1)
+expect(result and result.entry==target and state.prepared==1 and not state.recovery_filter)
 for _,change in ipairs({{source_sha256='other'},{book_version=2}}) do
     fixture(false);state.rows={target,edition(change)};result,why=detached()
     expect(not result and why=='ambiguous' and state.prepared==2 and state.built==0)
@@ -162,6 +172,9 @@ state.without_source=edition{chapter_idx=2,copy=1}
 state.rows={edition{chapter_idx=3},edition{chapter_idx=2,source_sha256='elsewhere'},state.without_source,pinned}
 result=draft()
 expect(result and result.entry==pinned and state.prepared==2 and state.built==0)
+expect(state.recovery_filter==state.published_filter and state.recovery_filter(pinned)
+    and not state.recovery_filter(edition{chapter_idx=3})
+    and not state.recovery_filter(edition{chapter_idx=2,source_sha256='elsewhere'}))
 fixture(false);state.rows={edition{chapter_idx=2}};state.replace_after_prepare=true
 expect(not draft() and state.prepared==1 and state.built==0)
 fixture(false);state.rows={pinned,edition{chapter_idx=2,copy=1}}

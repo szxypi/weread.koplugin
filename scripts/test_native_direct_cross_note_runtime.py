@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise cross-chapter personal notes in an installed synthetic KOReader."""
 import argparse
+import hashlib
 from http.server import ThreadingHTTPServer
 import json
 import os
@@ -25,7 +26,7 @@ def frame(child, marker):
 
 
 def run(runtime, only_cancel=False, plain_text=False, archive=None, only_resume=False, only_missing_catalog=False,
-        only_saved_close=False, only_dispatch=False):
+        only_saved_close=False, only_dispatch=False, only_index_recovery=False):
     server = ThreadingHTTPServer(('127.0.0.1', 0), PersonalHandler)
     server.plain_text = plain_text
     thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
@@ -60,14 +61,15 @@ def run(runtime, only_cancel=False, plain_text=False, archive=None, only_resume=
                     server.review=dict(bookId='42',userVid=12345678,reviewId='cross-thought',chapterUid=38,type=1,
                         range=f'{first}-{last}',abstract=quote,content='Synthetic private thought',isPrivate=1,createTime=1700000000)
                     server.mode='selection_direct_overlay'
-                    probe = [str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_cross_note_probe.lua')]
-                    for offline in ((False,) if only_cancel or only_resume or only_dispatch else (False, True)):
+                    probe = [str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_cross_note_probe.lua'),str(REPO)]
+                    focused = only_cancel or only_resume or only_dispatch or only_index_recovery
+                    for offline in ((False,) if focused else (False, True)):
                         if offline and only_missing_catalog:
                             refs = list((root/'weread').rglob('catalog.txt'))
                             assert len(refs) == 2 and Path(payload['path']).with_name('catalog.txt') in refs
                             for ref in refs:
                                 ref.unlink()
-                        for kind in (('mark',) if only_cancel or only_resume or only_dispatch else ('mark','thought','bookmark')):
+                        for kind in (('mark',) if focused else ('mark','thought','bookmark')):
                             payload.update(offline=offline,kind=kind,saved_close=offline and only_saved_close,
                                            plain_text=plain_text);server.calls=[]
                             child=subprocess.run(probe,
@@ -83,6 +85,19 @@ def run(runtime, only_cancel=False, plain_text=False, archive=None, only_resume=
                         continue
                     if only_missing_catalog:
                         assert not list((root/'weread').rglob('catalog.txt'))
+                        continue
+                    if only_index_recovery:
+                        name='wr-chapter-'+hashlib.sha256(b'42\0'+b'38').hexdigest()+'.epub'
+                        target,=list((root/'weread').rglob(name))
+                        for path_kind in ('reader', 'draft'):
+                            recovery=dict(payload,offline=True,recover_note_index=path_kind,
+                                          repair_path=str(target),local_draft=server.marks[0])
+                            server.calls=[]
+                            child=subprocess.run(probe,input=json.dumps(recovery),text=True,env=env,cwd=runtime,
+                                                 capture_output=True,timeout=180)
+                            assert frame(child,'WEREAD_CROSS_NOTE=')==dict(ok=True,recovered=path_kind)
+                            assert not server.calls
+                        print(f'PASS: offline original index recovery for reader marks and drafts at {width}x{height}',flush=True)
                         continue
                     if only_dispatch:
                         for from_notebook in (False, True):
@@ -177,6 +192,8 @@ def run(runtime, only_cancel=False, plain_text=False, archive=None, only_resume=
             print('PASS: offline notebook position survives immediate close and home resume at two sizes')
         elif only_dispatch:
             print('PASS: offline note dispatch refused a changed EPUB from the reader and notebook at two sizes')
+        elif only_index_recovery:
+            print('PASS: installed cross-chapter note index recovery at two sizes')
         else:
             print('PASS: cross-chapter cancellation at two sizes' if only_cancel else
                   'PASS: cross-chapter and offline notebook marks, thoughts and bookmarks at two sizes')
@@ -191,8 +208,9 @@ if __name__=='__main__':
     modes.add_argument('--only-missing-catalog',action='store_true')
     modes.add_argument('--only-saved-close',action='store_true')
     modes.add_argument('--only-dispatch',action='store_true')
+    modes.add_argument('--only-index-recovery',action='store_true')
     parser.add_argument('--txt',action='store_true')
     parser.add_argument('--candidate',type=Path,help='use an existing release archive')
     args=parser.parse_args()
     run(args.koreader.resolve(),args.only_cancel,args.txt,args.candidate,args.only_resume,args.only_missing_catalog,
-        args.only_saved_close,args.only_dispatch)
+        args.only_saved_close,args.only_dispatch,args.only_index_recovery)

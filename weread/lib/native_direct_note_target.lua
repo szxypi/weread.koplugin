@@ -40,7 +40,7 @@ function M.resolve_draft(client,settings,library,source,row,active)
         return Cache.valid_entry(entry,source.book_id,scope.vid) and entry.chapter_uid==source.chapter_uid
             and entry.source_sha256==source.raw_sha256 and (source.chapter_idx==nil or entry.chapter_idx==source.chapter_idx)
     end
-    local rows=Cache.list(settings,scope.vid,source.book_id,active,source.chapter_uid,matches)
+    local rows=Cache.list(settings,scope.vid,source.book_id,active,source.chapter_uid,matches,{matches=matches})
     for _,entry in ipairs(rows or {}) do
         if not active() then return nil end
         if matches(entry) then
@@ -110,16 +110,32 @@ function M.resolve(client,settings,library,source,file,book,row,online,current,l
     local catalog_digest=source.source_catalog_sha256 or source.catalog_sha256
     if not catalog_digest then return nil,'catalog_missing' end
     if source.catalog_sha256 and source.catalog_sha256~=catalog_digest then return nil,'catalog_changed' end
-    local function matches(candidate)
+    local function matches_identity(candidate)
         return Cache.valid_entry(candidate,source.book_id,scope.vid)
-            and M.matches_saved_target(source,candidate,uid)
+            and candidate.chapter_uid==uid and candidate.book_version==source.book_version
             and (not local_source_sha or candidate.source_sha256==local_source_sha)
+    end
+    local function matches(candidate)
+        return matches_identity(candidate) and M.matches_saved_target(source,candidate,uid)
+    end
+    local function matches_recovery(candidate,_,reference)
+        if not matches_identity(candidate) then return false end
+        -- The recovered record may only have the independent catalog digest.
+        -- Older records need their verified catalog sidecar to establish scope.
+        if not reference then
+            if not candidate.source_catalog_sha256 then return nil end
+            return M.matches_saved_target(source,candidate,uid)
+        end
+        return reference.catalog_sha256==catalog_digest
+            and (not candidate.source_catalog_sha256 or candidate.source_catalog_sha256==catalog_digest)
+            and (not candidate.catalog_sha256 or candidate.catalog_sha256==catalog_digest)
+            and (not source.catalog_count or reference.catalog_count==source.catalog_count)
     end
     local function prepare(pinned,opened,allow_online)
         if not matches(pinned) then return nil end
         return M.prepare(client,settings,library,pinned,opened,row,allow_online,local_source_sha,active)
     end
-    local rows=Cache.list(settings,scope.vid,source.book_id,active,uid)
+    local rows=Cache.list(settings,scope.vid,source.book_id,active,uid,nil,{matches=matches_recovery})
     if not rows then return nil,'storage' end
     local choices,digest,ambiguous={},nil,false
     for _,candidate in ipairs(rows) do
