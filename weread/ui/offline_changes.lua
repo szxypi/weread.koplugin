@@ -144,9 +144,51 @@ local function status_row(label)
     return {{text=_(label),select_enabled=false}}
 end
 
-local function searchable(host,menu,label,ready,build)
-    local query,unfiltered='',nil
+local status_labels={all='All statuses',pending='Pending sync',confirmation='Awaiting confirmation',
+    unsent='Unsent',review='Needs review',reminder='Offline position'}
+local change_statuses={'all','pending','confirmation','unsent','review'}
+local position_statuses={'all','pending','unsent','review','reminder'}
+
+local function is_flag(kind)
+    return kind=='pinned' or kind=='private' or kind=='reading'
+end
+
+local function change_status(record)
+    local phase=record.value.phase
+    if phase=='queued' then return is_flag(record.kind) and 'confirmation' or 'pending' end
+    return phase=='prepared' and 'unsent' or 'review'
+end
+
+local function position_status(row)
+    return row.checkpoint_cancel_id and 'unsent' or row.kind
+end
+
+local function controls(menu,ready,actions)
+    if not ready() or menu._shelf_popup then return true end
+    local dialog,buttons=nil,{}
+    for _index,entry in ipairs(actions) do
+        buttons[#buttons+1]={{text=_(entry[1]),enabled=entry.enabled,callback=function()
+            if not ready() or not Popup.current(menu,dialog) then return end
+            Popup.close(menu)
+            return entry[2]()
+        end}}
+    end
+    dialog=require('ui/widget/buttondialog'):new{buttons=buttons}
+    return Popup.show(menu,dialog)
+end
+
+local function searchable(host,menu,label,ready,build,statuses)
+    local query,status='','all'
+    local plain,searched={},{}
     local normalize
+    local function positions() return query=='' and plain or searched end
+    local function row(item) return item and (item.offline_record or item.position) end
+    local function remember()
+        local first=menu:getFirstVisibleItemIndex()
+        local focus=menu:getFocusItem()
+        positions()[status]={first=first,anchor=row(menu.item_table[first]),
+            focus=focus and focus.entry and focus.idx,selected=focus and row(focus.entry)}
+    end
     local function render(position)
         local needle=Search.prepare(query)
         local matches
@@ -155,9 +197,24 @@ local function searchable(host,menu,label,ready,build)
             local terms=Search.terms(needle)
             matches=function(book) return Search.matches(book,needle,terms,normalize) end
         end
-        local items=build(matches)
-        menu.itemnumber=position and position.focus and math.min(position.focus,#items)
-        menu:switchItemTable(nil,items,position and (menu.itemnumber or position.first),nil,query)
+        local items=build(matches,status~='all' and status or nil)
+        local first,focus
+        if position then
+            first=position.first
+            focus=position.focus and math.min(position.focus,#items)
+            for index,item in ipairs(items) do
+                local record=row(item)
+                if record and record==position.anchor then first=index end
+                if record and record==position.selected then focus=index end
+            end
+        end
+        local subtitle=query
+        if status~='all' then
+            local selected=_(status_labels[status])
+            subtitle=query=='' and selected or T(_('%1 · %2'),selected,query)
+        end
+        menu.itemnumber=focus
+        menu:switchItemTable(nil,items,focus or first,nil,subtitle)
         menu.itemnumber=nil
     end
     local function prompt()
@@ -169,12 +226,10 @@ local function searchable(host,menu,label,ready,build)
             if not Text.valid(next_query,1024,true) then host:showInfo(_('Search text is too long or invalid.'));return end
             Popup.close(menu)
             if query==next_query then return end
-            if query=='' then
-                local focus=menu:getFocusItem()
-                unfiltered={first=menu:getFirstVisibleItemIndex(),focus=focus and focus.entry and focus.idx}
-            end
+            remember()
+            if next_query~='' then searched={} end
             query=next_query
-            render(query=='' and unfiltered or nil)
+            render(positions()[status])
         end
         dialog=require('ui/widget/inputdialog'):new{title=_(label),input=query,input_type='text',buttons={{
             {text=_('Clear'),callback=function() submit('') end},
@@ -184,20 +239,35 @@ local function searchable(host,menu,label,ready,build)
         Popup.show(menu,dialog,function(widget) host:showInputDialog(widget) end)
         return true
     end
+    local function filter()
+        if not ready() or menu._shelf_popup then return true end
+        local dialog,buttons=nil,{}
+        for _index,choice in ipairs(statuses) do
+            buttons[#buttons+1]={{text=_(status_labels[choice]),checked_func=function() return choice==status end,
+                callback=function()
+                    if not ready() or not Popup.current(menu,dialog) then return end
+                    Popup.close(menu)
+                    if status==choice then return end
+                    remember()
+                    status=choice
+                    render(positions()[status])
+                end}}
+        end
+        buttons[#buttons+1]={{text=_('Cancel'),callback=function()
+            if Popup.current(menu,dialog) then Popup.close(menu) end
+        end}}
+        dialog=require('ui/widget/buttondialog'):new{title=_('Filter by status'),buttons=buttons}
+        return Popup.show(menu,dialog)
+    end
     if menu.key_events then
         menu.key_events.LeftButtonTap=nil
         menu.key_events.OfflineBookSearch={{'Menu'}}
     end
     menu.onOfflineBookSearch=prompt
-    return function(position,removed_index)
-        if not position then
-            unfiltered=nil
-        elseif unfiltered and removed_index then
-            if unfiltered.first>removed_index then unfiltered.first=unfiltered.first-1 end
-            if unfiltered.focus and unfiltered.focus>removed_index then unfiltered.focus=unfiltered.focus-1 end
-        end
+    return function(position)
+        if not position then plain,searched={},{} end
         render(position)
-    end,prompt
+    end,prompt,filter
 end
 
 local function note_action(record)
@@ -283,7 +353,6 @@ function M.show(host)
             if not scoped() or menu._shelf_popup then return end
             local rows=type(result)=='table' and result.rows
             if type(rows)~='table' then host:showInfo(_('Could not read some saved reading positions.'));return end
-            local labels={pending='Pending sync',review='Needs review',reminder='Offline position',unsent='Unsent'}
             local descriptions={
                 pending='This local reading position is waiting to sync.',
                 review='This reading position has a cloud result to check.',
@@ -300,18 +369,20 @@ function M.show(host)
                 if key=='text' then return row.title or T(_('Book ID: %1'),row.book_id) end
                 if key=='mandatory' then
                     local percent=row.percent and require('weread.lib.shelf_progress').label(row.percent,false,row.percent)
-                    local status=_(row.checkpoint_cancel_id and 'Unsent' or labels[row.kind])
+                    local status=_(status_labels[position_status(row)])
                     return percent and T(_('%1 · %2'),status,percent) or status
                 end
             end}
-            local function build(matches)
+            local function build(matches,status)
                 local items={}
                 for _,row in ipairs(rows) do
-                    if not matches or matches(row) then
+                    if (not status or status==position_status(row)) and (not matches or matches(row)) then
                         items[#items+1]=setmetatable({position=row,position_index=#items+1},layout)
                     end
                 end
-                if matches and #items==0 then items=status_row('No matching books.') end
+                if #items==0 and (status or matches) then
+                    items=status_row(status and 'No records match these filters.' or 'No matching books.')
+                end
                 if result.partial then
                     items[#items+1]={text=_('Could not read some saved reading positions.'),select_enabled=false}
                 end
@@ -330,7 +401,7 @@ function M.show(host)
                 for index,saved in ipairs(rows) do
                     if saved==item.position then
                         table.remove(rows,index)
-                        refresh({focus=item.position_index},index)
+                        refresh({focus=item.position_index})
                         return
                     end
                 end
@@ -386,7 +457,7 @@ function M.show(host)
                 Popup.show(child,confirm)
             end
             child=host:showList(_('Pending reading positions'),build(),_('No saved reading positions need attention.'),{
-                left_icon='appbar.search',subtitle='',
+                left_icon='appbar.settings',subtitle='',
                 on_choice=function(item)
                     local row=item.position
                     local index,revision=item.position_index,page_revision
@@ -395,7 +466,7 @@ function M.show(host)
                             and child:getPageNumber(index)==child.page
                     end
                     if not selected() or child._shelf_popup then return end
-                    local details=item.text..'\n'..format_position(row)..'\n\n'.._(descriptions[row.checkpoint_cancel_id and 'unsent' or row.kind])
+                    local details=item.text..'\n'..format_position(row)..'\n\n'.._(descriptions[position_status(row)])
                     if row.kind=='unsent' and row.cancel_stamp then
                         return cancel_unsent(require('ui/widget/confirmbox'),item,details,selected)
                     end
@@ -434,9 +505,11 @@ function M.show(host)
                 end,
             })
             if child then
-                local find
-                refresh,find=searchable(host,child,'Search pending reading positions',child_current,build)
-                child.onLeftButtonTap=find
+                local find,filter
+                refresh,find,filter=searchable(host,child,'Search pending reading positions',child_current,build,position_statuses)
+                child.onLeftButtonTap=function()
+                    return controls(child,child_current,{{'Search pending reading positions',find},{'Filter by status',filter}})
+                end
                 local function retire_selection(widget)
                     -- Turning back must not revive a confirmation from the previous visit.
                     page_revision=page_revision+1
@@ -539,12 +612,10 @@ function M.show(host)
         if key=='text' then return record.title or T(_('Book ID: %1'),entry.book_id) end
         if key=='mandatory' then
             local label=note_action(record)
-            local flag=record.kind=='pinned' or record.kind=='private' or record.kind=='reading'
             local action=label and _(label) or record.kind=='finish' and (entry.desired and _('Mark finished') or _('Mark unfinished'))
-                or flag and FlagOffline.action(record.kind,entry.desired)
+                or is_flag(record.kind) and FlagOffline.action(record.kind,entry.desired)
                 or (entry.desired and _('Add to shelf') or _('Remove from shelf'))
-            local status=_(entry.phase=='queued' and (flag and 'Awaiting confirmation' or 'Pending sync')
-                or entry.phase=='prepared' and 'Unsent' or 'Needs review')
+            local status=_(status_labels[change_status(record)])
             return T(_('%1 · %2'),action,status)
         end
         if key=='callback' then
@@ -571,36 +642,32 @@ function M.show(host)
         if close then return close(widget,...) end
     end
     if owner.owner then Popup.show(owner.owner,menu,function() end) end
-    local function build(matches)
+    local function build(matches,status)
         local items={}
         for _,record in ipairs(list_result.records) do
-            if not matches or matches({title=record.title,book_id=record.value.book_id}) then
+            if (not status or status==change_status(record))
+                and (not matches or matches({title=record.title,book_id=record.value.book_id})) then
                 items[#items+1]=setmetatable({offline_record=record,offline_index=#items+1},row_layout)
             end
         end
-        if matches and #items==0 then items=status_row('No matching books.') end
+        if #items==0 and (status or matches) then
+            items=status_row(status and 'No records match these filters.' or 'No matching books.')
+        end
         if list_result.shelf_error then items[#items+1]={text=_('Could not read saved shelf changes.'),select_enabled=false} end
         if list_result.note_error then items[#items+1]={text=_('Could not read saved note changes.'),select_enabled=false} end
         if #items==0 then return status_row('No offline changes.') end
         return items
     end
-    local refresh_list,find=searchable(host,menu,'Search offline changes',function()
+    local refresh_list,find,filter=searchable(host,menu,'Search offline changes',function()
         return scoped() and list_result~=nil and not menu._offline_worker
-    end,build)
+    end,build,change_statuses)
     menu.onLeftButtonHold=show_positions
     menu.onLeftButtonTap=function()
-        if not scoped() or menu._offline_worker or menu._shelf_popup then return true end
-        local controls
-        local function choose(action)
-            if not scoped() or not Popup.current(menu,controls) then return end
-            Popup.close(menu)
-            return action()
-        end
-        controls=require('ui/widget/buttondialog'):new{buttons={
-            {{text=_('Search offline changes'),enabled=list_result~=nil,callback=function() return choose(find) end}},
-            {{text=_('Pending reading positions'),callback=function() return choose(show_positions) end}},
-        }}
-        return Popup.show(menu,controls)
+        return controls(menu,function() return scoped() and not menu._offline_worker end,{
+            {'Search offline changes',find,enabled=list_result~=nil},
+            {'Pending reading positions',show_positions},
+            {'Filter by status',filter,enabled=list_result~=nil},
+        })
     end
     load=function(refresh)
         list_result=nil

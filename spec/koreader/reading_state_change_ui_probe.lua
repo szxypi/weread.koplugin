@@ -257,6 +257,28 @@ local ok,reason=pcall(function()
         list:onKeyPress(require('device/key'):new('Menu',{}))
         return assert(list._shelf_popup)
     end
+    local function open_statuses(list)
+        list.title_bar.left_button.callback()
+        local controls=assert(list._shelf_popup)
+        for _,group in ipairs(controls.buttons) do
+            local action=group[1]
+            if action.text==tr('Filter by status') then
+                action.callback()
+                return assert(list._shelf_popup)
+            end
+        end
+        error('missing status filter')
+    end
+    local function choose_status(picker,label)
+        for _,group in ipairs(picker.buttons) do
+            local choice=group[1]
+            if choice.text==tr(label) then
+                choice.callback()
+                return
+            end
+        end
+        error('missing status choice')
+    end
     local function find_changes(changes)
         local old=state()
         changes.items_per_page=1
@@ -272,6 +294,20 @@ local ok,reason=pcall(function()
         expect(input.title==tr('Search offline changes'))
         submit_search(input,'　普通书 ４１　')
         expect(#changes.item_table==1 and changes.item_table[1].offline_record.value.book_id=='41' and changes.page==1)
+        local matched=changes.item_table[1]
+        local abandoned=open_statuses(changes)
+        choose_status(abandoned,'Cancel')
+        choose_status(abandoned,'Unsent')
+        expect(changes.item_table[1]==matched and not changes._shelf_popup)
+        choose_status(open_statuses(changes),'Awaiting confirmation')
+        expect(#changes.item_table==1 and changes.item_table[1].offline_record.value.book_id=='41')
+        choose_status(open_statuses(changes),'Unsent')
+        expect(#changes.item_table==1 and changes.item_table[1].text==tr('No records match these filters.')
+            and changes.item_table[1].select_enabled==false)
+        changes:onMenuSelect(matched)
+        expect(not changes._shelf_popup and not changes._offline_worker)
+        choose_status(open_statuses(changes),'All statuses')
+        expect(#changes.item_table==1 and changes.item_table[1].offline_record.value.book_id=='41' and changes.page==1)
         changes:onMenuSelect(excluded)
         expect(not changes._offline_worker and not changes._shelf_popup)
         submit_search(search_key(changes),'不存在的图书')
@@ -284,6 +320,7 @@ local ok,reason=pcall(function()
         expect(not changes._offline_worker and not changes._shelf_popup and state().requests==old.requests and state().posts==old.posts)
         submit_search(search_key(changes),'４１')
         report.filtered_offline_changes=true
+        report.filtered_offline_change_status=true
     end
     local function position(id,uid,percent)
         return {book_id=id,chapter_uid=uid,chapter_idx=2,chapter_offset=123,percent=percent,summary='fixture-private-summary'}
@@ -445,6 +482,9 @@ local ok,reason=pcall(function()
         local excluded=focus(list,2)
         local count=#notices
         list.title_bar.left_button.callback()
+        local commands=assert(list._shelf_popup)
+        expect(commands.buttons[1][1].text==tr('Search pending reading positions'))
+        commands.buttons[1][1].callback()
         local input=assert(list._shelf_popup)
         expect(input.title==tr('Search pending reading positions'))
         submit_search(input,'　本机导入书 ＣＢ＿ＡＢＣ　')
@@ -454,6 +494,24 @@ local ok,reason=pcall(function()
         submit_search(search_key(list),'')
         expect(#list.item_table==6 and list.page==2
             and list:getFocusItem().entry.position.chapter_uid==excluded.position.chapter_uid)
+        choose_status(open_statuses(list),'Needs review')
+        expect(#list.item_table==2 and list.item_table[1].position.kind=='review' and list.item_table[2].position.kind=='review')
+        submit_search(search_key(list),'ＣＢ＿ＡＢＣ')
+        expect(#list.item_table==1 and list.item_table[1].position.book_id=='CB_abc')
+        local obsolete=list.item_table[1]
+        choose_status(open_statuses(list),'Unsent')
+        expect(#list.item_table==1 and list.item_table[1].text==tr('No records match these filters.')
+            and list.item_table[1].select_enabled==false)
+        list:onMenuSelect(obsolete)
+        expect(not list._shelf_popup and #notices==count)
+        submit_search(search_key(list),'')
+        expect(#list.item_table==1 and list.item_table[1].position.kind=='unsent')
+        choose_status(open_statuses(list),'Offline position')
+        expect(#list.item_table==1 and list.item_table[1].position.kind=='reminder')
+        choose_status(open_statuses(list),'All statuses')
+        expect(#list.item_table==6 and list.page==2
+            and list:getFocusItem().entry.position.chapter_uid==excluded.position.chapter_uid)
+        report.filtered_saved_position_status=true
         submit_search(search_key(list),'４２')
         expect(#list.item_table==1 and list.item_table[1].position.book_id=='42')
         selected=list.item_table[1]
@@ -1402,6 +1460,8 @@ local ok,reason=pcall(function()
             return dialog
         end
         expect(#changes.item_table==3 and journal:read().phase=='prepared' and queue:get('41').phase=='dispatching')
+        choose_status(open_statuses(changes),'Unsent')
+        expect(#changes.item_table==3 and not changes._offline_worker and state().requests==before.requests)
         local dialog=prompt('reading');require('weread.ui.shelf_popup').close(changes)
         dialog.ok_callback();expect(journal:read().phase=='prepared')
         dialog=prompt('reading');dialog.ok_callback();wait(function() return not changes._offline_worker end)
@@ -1412,7 +1472,10 @@ local ok,reason=pcall(function()
         close_notice()
         dialog=prompt('private');expect(flag:claim(assert(flag:read())))
         dialog.ok_callback();wait(function() return not changes._offline_worker end)
+        expect(#changes.item_table==1 and changes.item_table[1].text==tr('No records match these filters.'))
+        choose_status(open_statuses(changes),'Needs review')
         expect(flag:read().phase=='pending' and changes.item_table[1].mandatory:find(tr('Needs review'),1,true))
+        report.filtered_prepared_and_review_status=true
         expect(state().requests==before.requests and state().posts==before.posts)
         report.posts=before.posts;report.requests=before.requests;report.result='PASS';report.phase='complete'
         return

@@ -359,6 +359,7 @@ menu=host._offline_changes_menu
 menu:onLeftButtonHold();drain()
 positions=assert(menu._shelf_popup)
 positions:onLeftButtonTap()
+assert(positions._shelf_popup).buttons[1][1].callback()
 local filter=assert(positions._shelf_popup)
 function filter:getInputText() return '41' end
 filter.buttons[1][2].callback()
@@ -499,5 +500,14 @@ positions:onMenuChoice(position_item)
 expect(not state.info,'a position removed by repaint could act on old rows')
 positions:onMenuChoice(positions.item_table[1])
 expect(state.info:find('Chapter ID 7',1,true),'a filtered reading position did not preserve its details')
+positions:onLeftButtonTap()
+assert(positions._shelf_popup).buttons[2][1].callback()
+local status_picker=assert(positions._shelf_popup)
+expect(status_picker.buttons[2][1].text=='Pending sync' and status_picker.buttons[4][1].text=='Needs review')
+local same_rows=positions.item_table
+state.account='second'
+status_picker.buttons[4][1].callback()
+expect(positions.item_table==same_rows and positions._shelf_popup==status_picker,
+    'an old-account status picker changed the current list')
 Changes.cancel(host)
 print('offline_changes_ui_spec: '..checks..' checks')

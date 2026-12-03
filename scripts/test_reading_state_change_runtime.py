@@ -53,9 +53,13 @@ def main():
                 report['stages'].append(stage)
                 if code or repaint or stage['result'] != 'PASS' or stage['phase'] != phase:
                     raise ValueError('native_acceptance')
+                if reopening == '2' and stage.get('filtered_prepared_and_review_status') is not True:
+                    raise ValueError('offline_change_status')
                 if reopening == '4' and not (stage.get('saved_positions') is True and
                                                stage.get('filtered_offline_changes') is True and
+                                               stage.get('filtered_offline_change_status') is True and
                                                stage.get('filtered_saved_positions') is True and
+                                               stage.get('filtered_saved_position_status') is True and
                                                stage.get('retired_offscreen_position_actions') is True and
                                                stage.get('resumed_pending_position') is True and
                                                stage.get('resumed_imported_pending_position') is True and
