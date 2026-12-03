@@ -149,18 +149,95 @@ local function show_changed(host)
     host:showInfo(_('The saved article changed or is unavailable. Reopen its article list and try again.'))
 end
 
-function M.open(host, id)
+local function reader_scope(host, id)
     local ui = host.ui
     local document = ui and ui.document
     local file = document and document.file
-    if not Protocol.is_mp_book(id) or type(file) ~= 'string' or host._weread_suspended then return false end
+    if not Protocol.is_mp_book(id) or type(file) ~= 'string' or host._weread_suspended then return end
     local reader_current = reader_guard(host, ui, document, file)
     local epoch = host.discovery_epoch
     local owner = account(host)
     local root = host.settings.cache_dir
-    local function current()
-        return reader_current() and host.settings.cache_dir == root and host.discovery_epoch == epoch
+    local function same_reader()
+        return reader_current() and host.settings.cache_dir == root
     end
+    local function current() return same_reader() and host.discovery_epoch == epoch end
+    return {ui=ui,document=document,file=file,owner=owner,same_reader=same_reader,current=current}
+end
+
+local function file_identity(stamp)
+    return stamp:match('^[^:]+:[^:]+:')
+end
+
+local function resolve_adjacent(host,context,id,direction,active_stamp)
+    local file,owner=context.file,context.owner
+    local list=verified_copies(host,id,file,owner,nil,active_stamp)
+    if not list then return end
+    local open_identity=file_identity(active_stamp)
+    local position
+    for index,row in ipairs(list.articles) do
+        local copy=row.copy
+        if file_identity(copy.stamp)==open_identity then
+            if position or copy.path~=file or copy.stamp~=active_stamp then return end
+            position=index
+        end
+    end
+    if not position then return end
+    local source=list.articles[position].copy
+    local active=verified_copies(host,id,file,owner,source)
+    if not active or not active.articles[1] then return end
+    local index=position+direction
+    local target=list.articles[index]
+    if not target then return {boundary=true} end
+    local target_identity=file_identity(target.copy.stamp)
+    for i,row in ipairs(list.articles) do
+        if i~=index and file_identity(row.copy.stamp)==target_identity then return end
+    end
+    local fresh=verified_copies(host,id,file,owner,target.copy)
+    if fresh and fresh.articles[1] then return {book=fresh.book,target=fresh.articles[1]} end
+end
+
+function M.move(host,id,direction)
+    local context=reader_scope(host,id)
+    if not context or direction~=-1 and direction~=1 or host.busy_message then return false end
+    local origin=CacheOpen.active_file_stamp(host,context.file)
+    if not origin then return show_changed(host) end
+    local function current()
+        local top=UIManager:getTopmostVisibleWidget()
+        local job=host._cached_chapter_open
+        return context.current() and (top==context.ui or job and job.owner==context.document and top==job.busy)
+    end
+    return CacheOpen.start(host,context.document,current,function()
+        return resolve_adjacent(host,context,id,direction,origin)
+    end,function(result)
+        if not context.current() then return end
+        if not result or CacheOpen.active_file_stamp(host,context.file)~=origin then return show_changed(host) end
+        if result.boundary then
+            return host:showInfo(_(direction<0 and 'You have reached the first downloaded article.'
+                or 'You have reached the last downloaded article.'))
+        end
+        local target=result.target
+        if not target then return show_changed(host) end
+        local path,stamp=target.copy.path,target.copy.stamp
+        local function context_valid()
+            return context.same_reader() and CacheOpen.active_file_stamp(host,context.file)==origin
+                and require('libs/libkoreader-lfs').symlinkattributes(path,'mode')=='file'
+                and CacheOpen.stamp(path)==stamp
+        end
+        if not context_valid() then return show_changed(host) end
+        return require('weread.ui.mp_record_recovery').open(host,result.book,target.article,path,{
+            context_valid=context_valid,
+            open_file=function(selected)
+                if context_valid() then return M.open_and_remember(host,result.book,target.article,selected) end
+            end,
+        })
+    end,{message=_('Checking downloaded articles…\nTap or press a key to cancel.'),max_bytes=65536})
+end
+
+function M.open(host, id)
+    local context=reader_scope(host,id)
+    if not context then return false end
+    local document,file,owner,current=context.document,context.file,context.owner,context.current
     if not current() then return false end
 
     local before = host._mp_article_list_view
@@ -202,7 +279,7 @@ function M.open(host, id)
                     if CacheOpen.stamp(proof.path) ~= proof.stamp then return show_changed(host) end
                     -- Recovery keeps its own menu/epoch guard across the handoff.
                     return require('weread.ui.mp_record_recovery').open(host, fresh.book, row.article, proof.path, {
-                        context_valid = function() return reader_current() and host.settings.cache_dir == root end,
+                        context_valid = context.same_reader,
                     })
                 end, options)
             end,

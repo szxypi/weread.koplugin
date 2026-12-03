@@ -109,6 +109,28 @@ local function expect_location(expected)
         and reader.bookmark:isPageBookmarked(),'the article did not restore the exact saved page and bookmark')
     return reader
 end
+local function adjacent_button(reader,direction)
+    UI:forceRePaint()
+    assert(reader.weread:onShowWeReadQuickMenu())
+    UI:forceRePaint()
+    local dialog=assert(UI:getTopmostVisibleWidget())
+    local name=direction<0 and 'previous_saved_article' or 'next_saved_article'
+    return assert(dialog:getButtonById(name),'the native reader did not offer adjacent downloaded articles'),dialog
+end
+local function follow_article(reader,direction,path)
+    local button=adjacent_button(reader,direction)
+    button:onTapSelectButton()
+    pump(function() return Reader.instance and Reader.instance.document.file==path end)
+    return Reader.instance
+end
+local function expect_adjacent_notice(reader,direction,message)
+    local page,point=reader:getCurrentPage(),reader.document:getXPointer()
+    local button=adjacent_button(reader,direction)
+    button:onTapSelectButton()
+    pump(function() local top=UI:getTopmostVisibleWidget();return top and top.text==tr(message) end)
+    assert(Reader.instance==reader and reader:getCurrentPage()==page and reader.document:getXPointer()==point)
+    UI:close(UI:getTopmostVisibleWidget())
+end
 if os.getenv('WEREAD_TEST_REOPEN_ARTICLE_RECENT')=='1' then
     local FM=require('apps/filemanager/filemanager')
     FM:showFiles(home)
@@ -125,6 +147,7 @@ if os.getenv('WEREAD_TEST_REOPEN_ARTICLE_RECENT')=='1' then
     local imported=read_location('imported')
     assert(imported.path==recent.path)
     expect_location(imported)
+    expect_adjacent_notice(Reader.instance,1,'You have reached the last downloaded article.')
     local articles=open_reader_picker(assert(Reader.instance.weread))
     assert(#articles.item_table==1 and articles.item_table[1].text=='合成已导入文章 CAFÉ',
         'the catalog-free reader lost its exact imported link after restart')
@@ -192,6 +215,17 @@ if os.getenv('WEREAD_TEST_REOPEN_ARTICLE_RECENT')=='1' then
     refuse(group)
     assert(os.rename(backup,first.path) and network[0]==0)
     print('PASS: both public accounts resume exact pages and bookmarks after restart; stale record, replacement, missing copy and account change refused')
+
+    local adjacent_first=read_location('adjacent-first')
+    local adjacent_second=read_location('adjacent-second')
+    -- The current download is a newer version. The retained reader must
+    -- still be able to navigate to the preceding article's own saved page.
+    Reader:showReader(adjacent_second.path)
+    local reopened=expect_location(adjacent_second)
+    follow_article(reopened,-1,adjacent_first.path)
+    expect_location(adjacent_first):onClose(false)
+    assert(network[0]==0)
+    print('PASS: fresh process navigates from a retained article to the preceding saved page and bookmark')
     os.exit(0)
 end
 settings:set('account', {user_vid='900000',login_method='qr'})
@@ -374,6 +408,76 @@ selected.rolling:onGotoPage(4)
 local last_article_pointer=selected.document:getXPointer()
 print('PASS: native offline MP quick menu, title search, stale row and missing-cache guards, and end-of-article handoff')
 
+do
+    local evidence=os.getenv('WEREAD_EVIDENCE')
+    if evidence then
+        local _,quick=adjacent_button(selected,-1)
+        Device.screen:shot(evidence..'/mp-adjacent-article-menu.png')
+        UI:close(quick)
+    end
+    local first=follow_article(selected,-1,path_a)
+    remember_location('adjacent-first',first,5)
+    expect_adjacent_notice(first,-1,'You have reached the first downloaded article.')
+    local button,closed=adjacent_button(first,1)
+    UI:close(closed)
+    button:onTapSelectButton()
+    for _i=1,15 do UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01) end
+    assert(Reader.instance==first and not first.weread._cached_chapter_open,'a closed quick menu started article navigation')
+    local Open=require('weread.ui.cached_chapter_open')
+    local start=Open.start
+    local function intercept(verify)
+        local completed=false
+        Open.start=function(plugin,owner,current,task,done,options)
+            assert(plugin==first.weread and owner==first.document)
+            return start(plugin,owner,current,task,function(result)
+                assert(result and result.target.copy.path==path_b)
+                completed=true
+                return verify(function() return done(result) end)
+            end,options)
+        end
+        return function() Open.start=start;assert(completed,'the adjacent verification was not exercised') end,
+            function() return completed and not first.weread._cached_chapter_open end
+    end
+    local changed='The saved article changed or is unavailable. Reopen its article list and try again.'
+    for _,replace in ipairs({false,true}) do
+        local backup=path_b..'.adjacent-original'
+        local finish=intercept(function(complete)
+            assert(os.rename(path_b,backup))
+            if replace then write(path_b,bytes(backup)) end
+            return complete()
+        end)
+        expect_adjacent_notice(first,1,changed)
+        finish()
+        assert(os.rename(backup,path_b))
+    end
+    local before_page,point=first:getCurrentPage(),first.document:getXPointer()
+    local finish,retired=intercept(function(complete)
+        local library=first.weread.library_db
+        local key=library.accountKey
+        library.accountKey=function() return 'different-account' end
+        complete()
+        library.accountKey=key
+    end)
+    button=adjacent_button(first,1)
+    button:onTapSelectButton()
+    pump(retired)
+    finish()
+    assert(Reader.instance==first and first:getCurrentPage()==before_page and first.document:getXPointer()==point,
+        'changing the account during adjacent verification displaced the article')
+    selected=follow_article(first,1,path_b)
+    remember_location('adjacent-second',selected,4)
+    assert(selected.document:isXPointerInCurrentPage(last_article_pointer))
+    local seen=require('weread.lib.mp_saved_article_store').recent(selected.weread.library_db,
+        selected.weread.library_db:accountKey(),book.book_id)
+    assert(seen and seen.path==path_b,'switching did not update the public-account resume record')
+    local reference=read_location('adjacent-first')
+    follow_article(selected,-1,path_a)
+    expect_location(reference)
+    selected=follow_article(Reader.instance,1,path_b)
+    expect_location(read_location('adjacent-second'))
+    print('PASS: offline MP previous and next saved articles follow the picker and preserve file-specific pages and bookmarks')
+end
+
 local refreshed=assert(selected.weread)
 local downloads_store=require('weread.lib.mp_saved_article_store')
 local imports_store=require('weread.lib.mp_link_store')
@@ -518,6 +622,7 @@ for _,item in ipairs(chooser.item_table) do
     assert(item.mandatory~=tr('Currently reading'),'an ambiguous legacy title was marked as the open article')
 end
 UI:close(chooser)
+expect_adjacent_notice(focus_reader,1,'The saved article changed or is unavailable. Reopen its article list and try again.')
 focus_reader.weread:cacheMPArticles(book.book_id,{a,legacy,conflict,conflict_two},{latest=true})
 focus_reader:onClose(false)
 assert(network[0]==0)

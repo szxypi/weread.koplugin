@@ -148,6 +148,7 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
 
     local book = prepared and prepared.book or book_id and ReadAccess.load_cached_book(self.settings, book_id) or nil
     local is_mp_article = WeRead.is_mp_book(book_id)
+    local mp_account = is_mp_article and self.library_db and self.library_db:accountKey()
     local is_regular_weread_book = book ~= nil and not is_mp_article
     local menu_epoch = self.discovery_epoch
     local has_saved_chapters = is_regular_weread_book and (
@@ -472,6 +473,13 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
                 show_context_required()
             end
         end,
+        on_adjacent_article = is_mp_article and function(direction)
+            if self.discovery_epoch==menu_epoch and chapter_action_current()
+                and mp_account==(self.library_db and self.library_db:accountKey())
+                and require('ui/uimanager'):getTopmostVisibleWidget()==reader_ui then
+                require('weread.ui.mp_reader_saved').move(self,book_id,direction)
+            end
+        end or nil,
         on_previous = function() open_adjacent(-1) end,
         on_next = function() open_adjacent(1) end,
         on_book_details = function()

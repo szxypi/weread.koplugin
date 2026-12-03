@@ -76,6 +76,17 @@ function M.show(opts, callbacks)
             })
         end
         table.insert(buttons, nav_row)
+        if opts.is_mp_article and callbacks.on_adjacent_article then
+            local function move_article(direction)
+                if UIManager:getTopmostVisibleWidget() == dialog then
+                    dismiss_then(function() callbacks.on_adjacent_article(direction) end)
+                end
+            end
+            table.insert(buttons, {
+                {id='previous_saved_article',text=_('Previous downloaded article'),callback=function() move_article(-1) end},
+                {id='next_saved_article',text=_('Next downloaded article'),callback=function() move_article(1) end},
+            })
+        end
     end
 
     -- Row 2: information and actions for the current book, plus reading statistics.
