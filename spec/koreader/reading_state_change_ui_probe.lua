@@ -376,7 +376,7 @@ local ok,reason=pcall(function()
             ['12']={'42','reminder',23.5,'合成其他书'},
             ['3']={'41','unsent',17.5,'合成普通书'},
         }
-        local selected
+        local selected,ordinary
         for _,item in ipairs(list.item_table) do
             local point=assert(item.position)
             local expected=wanted[point.chapter_uid]
@@ -385,6 +385,7 @@ local ok,reason=pcall(function()
             expect(not json.encode(point):find('fixture-private',1,true))
             found[point.chapter_uid]=true
             if point.kind=='reminder' then selected=item end
+            if point.chapter_uid=='7' then ordinary=item end
         end
         local restored=assert(require('weread.lib.native_position_store'):new(plugin.library_db,plugin.client):read())
         expect(restored.phase=='prepared' and restored.metadata.desired.chapter_uid=='3')
@@ -392,6 +393,26 @@ local ok,reason=pcall(function()
         list.items_font_size=20
         list.is_enable_shortcut=false
         list:updateItems()
+        local page=list:getPageNumber(ordinary.position_index)
+        local other_page=page==1 and 2 or 1
+        list:onGotoPage(other_page)
+        list:onMenuSelect(ordinary)
+        expect(not list._shelf_popup)
+        list:onGotoPage(page)
+        list:onMenuSelect(ordinary)
+        local retired=assert(list._shelf_popup)
+        list:onGotoPage(other_page)
+        list:onGotoPage(page)
+        retired.ok_callback()
+        expect(not list._shelf_popup and not plugin._cached_chapter_open)
+        list:onMenuSelect(ordinary)
+        assert(list._shelf_popup).ok_callback()
+        expect(plugin._cached_chapter_open and plugin._cached_chapter_open.owner==list)
+        list:onGotoPage(other_page)
+        list:onGotoPage(page)
+        tick()
+        expect(not plugin._cached_chapter_open and not require('apps/reader/readerui').instance)
+        report.retired_offscreen_position_actions=true
         local excluded=focus(list,2)
         local count=#notices
         list.title_bar.left_button.callback()

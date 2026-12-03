@@ -104,7 +104,9 @@ local function fixture()
     function host:closeBusy() self.busy_message=nil end
     function host:showList(title,items,_,options)
         state.items=items
-        return {title=title,item_table=items,onMenuChoice=function(_,item) options.on_choice(item) end,
+        return {title=title,item_table=items,page=1,items_per_page=6,onMenuChoice=function(_,item) options.on_choice(item) end,
+            onGotoPage=function(menu,page) menu.page=page;return true end,
+            getPageNumber=function(menu,index) return math.ceil(index/menu.items_per_page) end,
             getFocusItem=function() return {entry={},idx=2} end,getFirstVisibleItemIndex=function() return 1 end,
             switchItemTable=function(menu,_,rows,index,_,query)
                 menu.item_table=rows;state.items=rows;menu.subtitle=query;menu.restored_index=index;menu.restored_focus=menu.itemnumber
@@ -374,6 +376,46 @@ unsent_prompt().ok_callback();Popup.close(menu);drain()
 expect(state.position_gate.closed and not state.position_cancels and not menu._offline_worker,
     'closing the position inventory allowed a delayed local mutation')
 Changes.cancel(host)
+
+host=fixture()
+state.positions={{book_id='41',chapter_uid='3',kind='unsent',cancel_stamp=string.rep('a',64)},
+    {book_id='42',chapter_uid='7',kind='pending',resume_stamp=string.rep('b',64)}}
+local position_open=package.loaded['weread.ui.pending_position_open']
+local cached_open=package.loaded['weread.ui.cached_chapter_open']
+package.loaded['weread.ui.pending_position_open']={open=function(candidate,owner,account,row,current)
+    assert(candidate==host and owner==positions and account==state.account and row.book_id=='42' and current())
+    state.complete_local_open=function()
+        if current() then state.local_opened=true end
+    end
+end}
+package.loaded['weread.ui.cached_chapter_open']={cancel=function(candidate,owner)
+    assert(candidate==host and owner==positions)
+    state.local_open_cancelled=true
+end}
+expect(show(host));menu=host._offline_changes_menu;menu:onLeftButtonHold();drain()
+positions=assert(menu._shelf_popup);positions.items_per_page=1
+positions:onMenuChoice(positions.item_table[2])
+expect(not positions._shelf_popup,'an offscreen saved position accepted selection')
+local retired_confirmation=unsent_prompt()
+positions:onGotoPage(2);positions:onGotoPage(1)
+retired_confirmation.ok_callback()
+expect(#pending==0 and not positions._shelf_popup,'paging away did not retire an old cancellation confirmation')
+unsent_prompt().ok_callback()
+positions:onGotoPage(2);positions:onGotoPage(1);drain()
+expect(state.position_gate.closed and not state.position_cancels and not menu._offline_worker,
+    'paging away let a cancellation worker change the previous page')
+positions:onGotoPage(2)
+positions:onMenuChoice(positions.item_table[2]);positions._shelf_popup.ok_callback()
+assert(state.complete_local_open)
+state.local_open_cancelled=nil
+positions:onGotoPage(1);positions:onGotoPage(2);state.complete_local_open()
+expect(state.local_open_cancelled and not state.local_opened,'a retired archive check could still navigate the reader')
+positions:onMenuChoice(positions.item_table[2]);positions._shelf_popup.ok_callback()
+positions:onGotoPage(2);state.complete_local_open()
+expect(state.local_opened,'reselecting the visible position no longer opens the reader')
+Changes.cancel(host)
+package.loaded['weread.ui.pending_position_open']=position_open
+package.loaded['weread.ui.cached_chapter_open']=cached_open
 
 host=fixture()
 state.positions={{book_id='41',chapter_uid='3',kind='review',review_stamp=string.rep('a',64)},

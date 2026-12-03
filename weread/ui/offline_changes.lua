@@ -318,15 +318,13 @@ function M.show(host)
                 if #items==0 then return status_row('No saved reading positions need attention.') end
                 return items
             end
-            local child,refresh
+            local child,refresh,cancellation_gate
+            local page_revision=0
             local function child_open()
                 return child and active() and Popup.current(menu,child) and not child._shelf_closed
             end
             local function child_current()
                 return child_open() and not menu._offline_worker and host.settings:auth_scope_matches(owner.scope)
-            end
-            local function owns_selection(item)
-                return child_current() and item.position and child.item_table[item.position_index]==item
             end
             local function remove_row(item)
                 for index,saved in ipairs(rows) do
@@ -337,12 +335,12 @@ function M.show(host)
                     end
                 end
             end
-            local function cancel_unsent(ConfirmBox,item,details)
+            local function cancel_unsent(ConfirmBox,item,details,selected)
                 local confirm
                 local function failed() host:showInfo(_('Could not remove the saved offline change.')) end
                 confirm=ConfirmBox:new{keep_dialog_open=true,text=details..'\n\n'.._('Cancel this unsent position sync?'),
                     ok_text=_('Cancel unsent change'),cancel_text=_('Back'),ok_callback=function()
-                        if not owns_selection(item) or not Popup.current(child,confirm) then return end
+                        if not selected() or not Popup.current(child,confirm) then return end
                         Popup.close(child)
                         local sync=host.progress_sync
                         if host.busy_message or host._native_direct_position or host._native_position_review_ui
@@ -352,10 +350,11 @@ function M.show(host)
                         end
                         local ok,gate=pcall(function() return require('weread.lib.native_position_guard'):new() end)
                         if not ok or not gate then failed();return end
+                        cancellation_gate=gate
                         start_worker(65536,function()
                             return {status=Pending.cancel_prepared(host,owner.scope,item.position,function() return gate:valid() end)}
                         end,function(outcome)
-                            if not owns_selection(item) then return end
+                            if not selected() then return end
                             local status=type(outcome)=='table' and outcome.status
                             if status=='cancelled' then
                                 remove_row(item)
@@ -366,10 +365,10 @@ function M.show(host)
                     end}
                 Popup.show(child,confirm)
             end
-            local function confirm_remove(ConfirmBox,item)
+            local function confirm_remove(ConfirmBox,item,selected)
                 local row=item.position
                 local confirm
-                local function confirming() return owns_selection(item) and Popup.current(child,confirm) end
+                local function confirming() return selected() and Popup.current(child,confirm) end
                 confirm=ConfirmBox:new{keep_dialog_open=true,
                     text=item.text..'\n'..format_position(row)..'\n\n'
                         .._('Remove this offline position reminder? The local reading page and cloud position will not change.'),
@@ -378,7 +377,7 @@ function M.show(host)
                         local removed=require('weread.lib.native_direct_pending').remove_saved_position(
                             host.library_db,host.settings,owner.scope,row,confirming)
                         Popup.close(child)
-                        if not owns_selection(item) then return end
+                        if not selected() then return end
                         if removed then remove_row(item) end
                         host:showInfo(_(removed and 'Offline reminder removed.'
                             or 'Could not remove the offline reminder. It was kept.'))
@@ -389,11 +388,15 @@ function M.show(host)
                 left_icon='appbar.search',subtitle='',
                 on_choice=function(item)
                     local row=item.position
-                    local function selected() return owns_selection(item) end
+                    local index,revision=item.position_index,page_revision
+                    local function selected()
+                        return row and revision==page_revision and child_current() and child.item_table[index]==item
+                            and child:getPageNumber(index)==child.page
+                    end
                     if not selected() or child._shelf_popup then return end
                     local details=item.text..'\n'..format_position(row)..'\n\n'.._(descriptions[row.kind])
                     if row.kind=='unsent' and row.cancel_stamp then
-                        return cancel_unsent(require('ui/widget/confirmbox'),item,details)
+                        return cancel_unsent(require('ui/widget/confirmbox'),item,details,selected)
                     end
                     if row.kind=='review' and row.review_stamp then
                         return require('weread.ui.native_position_review').open_inventory(host,child,row,selected,function()
@@ -407,7 +410,7 @@ function M.show(host)
                         other_buttons={{{text=_('Remove offline reminder'),callback=function()
                             if not selected() or not Popup.current(child,prompt) then return end
                             Popup.close(child)
-                            return confirm_remove(ConfirmBox,item)
+                            return confirm_remove(ConfirmBox,item,selected)
                         end}}}
                     end
                     prompt=ConfirmBox:new{keep_dialog_open=true,text=details,other_buttons=other_buttons,
@@ -424,14 +427,24 @@ function M.show(host)
                 local find
                 refresh,find=searchable(host,child,'Search pending reading positions',child_current,build)
                 child.onLeftButtonTap=find
-                local close=child.onCloseWidget
-                child.onCloseWidget=function(widget,...)
-                    widget._shelf_closed=true
-                    if menu._offline_worker_gate then stop_worker(menu) end
+                local function retire_selection(widget)
+                    -- Turning back must not revive a confirmation from the previous visit.
+                    page_revision=page_revision+1
+                    if cancellation_gate and menu._offline_worker_gate==cancellation_gate then stop_worker(menu) end
+                    cancellation_gate=nil
                     local review=package.loaded['weread.ui.native_position_review']
                     if review then review.close_inventory(host,widget) end
                     require('weread.ui.cached_chapter_open').cancel(host,widget)
                     Popup.close(widget)
+                end
+                local goto_page,close=child.onGotoPage,child.onCloseWidget
+                child.onGotoPage=function(widget,page)
+                    if widget.page~=page and child_open() then retire_selection(widget) end
+                    return goto_page(widget,page)
+                end
+                child.onCloseWidget=function(widget,...)
+                    widget._shelf_closed=true
+                    retire_selection(widget)
                     if close then return close(widget,...) end
                 end
                 Popup.show(menu,child,function() end)
