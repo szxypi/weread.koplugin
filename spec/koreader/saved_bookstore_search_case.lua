@@ -115,18 +115,20 @@ return function(host,stage,switch_account,wait_until,flush_actions)
     assert(host.shelf_view._shelf_popup==restored and restored.item_table[1].text==first.title
         and restored:getFocusItem().idx==1)
     restored:onClose()
-    local input=assert(host.shelf_view._shelf_popup,'back from saved results did not reopen search')
-    assert(input:getInputText()==keyword and not host._discovery_menu)
+    assert(not host.shelf_view._shelf_popup and not host._discovery_menu,
+        'Back from saved results did not close the search')
+    assert(host.discovery_state==state and host._bookstore_history==history and host.shelf_view:getFocusedBookId()==focus)
     assert(#require('weread.lib.recent_searches').list(host).entries==0,'offline lookup polluted recent searches')
-    input:setInputText('９６５００２')
-    input.buttons[3][2].callback()
-    wait_until(function() return not host.discovery_loading end)
-    menu=assert(host._discovery_menu)
+    menu=query('９６５００２')
     assert(#menu.item_table==1 and menu.item_table[1].text==second.title,'full-width book number did not match')
     menu:onLeftButtonTap()
-    local edited=assert(host.shelf_view._shelf_popup)
-    assert(edited:getInputText()=='９６５００２' and host.discovery_state==state and not host._discovery_menu)
-    Popup.close(host.shelf_view)
+    local edited=assert(menu._shelf_popup)
+    assert(edited:getInputText()=='９６５００２' and host.discovery_state==state and host._discovery_menu==menu)
+    assert(#edited.buttons==1 and #edited.buttons[1]==2 and edited.buttons[1][2].text==tr('Search saved books'),
+        'offline refinement offered an unrelated search action')
+    edited:onCloseDialog()
+    assert(not menu._shelf_popup and host.shelf_view._shelf_popup==menu)
+    menu:onClose()
 
     local wide=query('Overflow fixture')
     local more=wide.item_table[101]
@@ -170,8 +172,41 @@ return function(host,stage,switch_account,wait_until,flush_actions)
         assert(require('weread.lib.discovery_cache'):new(host.library_db,host.client)
             :remove_search(entry.keyword,entry._cache_generation,entry.source_kind)=='deleted')
     end
+    local function assert_same_results()
+        assert(not back._shelf_popup and host._discovery_menu==back and host.shelf_view._shelf_popup==back
+            and back.page==2 and back:getFocusItem().idx==index and not host.discovery_loading,
+            'refinement lost the previous result page or focus')
+    end
     back:onLeftButtonTap()
-    local refinement=assert(host.shelf_view._shelf_popup)
+    local refinement=assert(back._shelf_popup)
+    refinement:setInputText('　 ')
+    refinement.enter_callback()
+    assert_same_results()
+    if stage=='write' then
+        back:onLeftButtonTap()
+        local cancelled=assert(back._shelf_popup)
+        cancelled:setInputText('Overflow fixture 101')
+        cancelled.enter_callback()
+        assert(host.discovery_loading)
+        cancelled:onCloseDialog()
+        assert_same_results()
+        cancelled.enter_callback()
+        assert_same_results()
+    end
+    back:onLeftButtonTap()
+    refinement=assert(back._shelf_popup)
+    local empty_message,info=nil,host.showInfo
+    host.showInfo=function(_,message) empty_message=message end
+    refinement:setInputText('No matching fixture')
+    refinement.enter_callback()
+    wait_until(function() return not host.discovery_loading end)
+    host.showInfo=info
+    assert(empty_message==tr('No matching books in saved bookstore lists.') and back._shelf_popup==refinement
+        and host._discovery_menu==back and back.page==2 and back:getFocusItem().idx==index)
+    refinement:onCloseDialog()
+    assert_same_results()
+    back:onLeftButtonTap()
+    refinement=assert(back._shelf_popup)
     assert(refinement:getInputText()=='Overflow fixture')
     refinement:setInputText('Overflow fixture 101')
     refinement.enter_callback()
@@ -188,7 +223,15 @@ return function(host,stage,switch_account,wait_until,flush_actions)
     local guest=query(keyword)
     assert(#guest.item_table==2 and guest.item_table[1].text=='Café 公开重复条目'
         and guest.item_table[2].text==public.title,'guest search saw account-only books')
+    guest:onLeftButtonTap()
+    local stale_refinement=assert(guest._shelf_popup)
+    stale_refinement:setInputText('Previous account fixture')
+    stale_refinement.enter_callback()
+    assert(host.discovery_loading)
     open_store('965220')
+    stale_refinement.enter_callback()
+    assert(not host.discovery_loading and not host.shelf_view._shelf_popup and not guest._shelf_popup,
+        'a refinement survived closure or restarted on the new account')
     local second_account=query(keyword)
     assert(#second_account.item_table==3 and second_account.item_table[1].text==foreign.title
         and second_account.item_table[2].text=='Café 公开重复条目'

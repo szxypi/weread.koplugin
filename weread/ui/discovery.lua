@@ -10,6 +10,7 @@ local ShelfSnapshot = require("weread.lib.shelf_snapshot")
 local VolatileShelf = require("weread.lib.volatile_shelf")
 local BookstoreNavigation = require("weread.ui.bookstore_navigation")
 local HomeBrowse = require("weread.lib.home_browse")
+local Query = require("weread.lib.search_query")
 local _ = PluginUtil.tr
 local M = {}
 local view_position = BookstoreNavigation.position
@@ -431,6 +432,15 @@ function M:refreshHome()
     end })
 end
 
+local function find_saved_books(host,source,current,input,keyword,show)
+    if #keyword>4096 then host:showInfo(_('Search text is too long.'));return end
+    local query={account=host.library_db:accountKey(),keyword=keyword,
+        input=#input<=4096 and input or keyword,cursors={},positions={}}
+    return require('weread.ui.discovery_request').search_saved_books(host,source,keyword,current,function(value)
+        show(query,value)
+    end)
+end
+
 local function show_saved_book_results(host,owner,scope,search,result,batch,position)
     if type(result)~='table' or result.account~=search.account then
         host:showInfo(_('Could not search saved bookstore books.'));return
@@ -444,15 +454,42 @@ local function show_saved_book_results(host,owner,scope,search,result,batch,posi
     local function active()
         return not host._weread_suspended and scope() and host._discovery_menu==menu and Popup.current(owner,menu)
     end
+    local function ready() return active() and not menu._shelf_popup end
     local function edit_search()
-        if active() then host:showDiscoverySearch(search.input,true) end
+        if not ready() or host.discovery_loading then return true end
+        local dialog
+        local function current() return active() and Popup.current(menu,dialog) end
+        local function submit()
+            if not current() or host.discovery_loading then return end
+            local input=dialog:getInputText()
+            local keyword=Query.trim(input)
+            if keyword=='' or keyword==search.keyword then Popup.close(menu);return end
+            find_saved_books(host,dialog,current,input,keyword,function(query,value)
+                show_saved_book_results(host,owner,scope,query,value,1)
+            end)
+        end
+        dialog=require('ui/widget/inputdialog'):new{
+            title=_('Search saved books'),input=search.input,input_type='text',
+            buttons={{
+                {text=_('Cancel'),id='close',callback=function()
+                    if Popup.current(menu,dialog) then Popup.close(menu) end
+                end},
+                {text=_('Search saved books'),is_enter_default=true,callback=submit},
+            }},
+        }
+        local close=dialog.onCloseWidget
+        dialog.onCloseWidget=function(widget,...)
+            require('weread.ui.discovery_request').cancel_search_source(host,widget)
+            if close then return close(widget,...) end
+        end
+        Popup.show(menu,dialog,function(widget) host:showInputDialog(widget) end)
         return true
     end
     local function turn(target)
-        if not active() or host.discovery_loading then return end
+        if not ready() or host.discovery_loading then return end
         local focus=menu:getFocusItem()
         search.positions[batch]={first=menu:getFirstVisibleItemIndex(),focus=focus and focus.idx}
-        return require('weread.ui.discovery_request').search_saved_books(host,menu,search.keyword,active,function(value)
+        return require('weread.ui.discovery_request').search_saved_books(host,menu,search.keyword,ready,function(value)
             show_saved_book_results(host,owner,scope,search,value,target,search.positions[target])
         end,search.cursors[target])
     end
@@ -461,7 +498,7 @@ local function show_saved_book_results(host,owner,scope,search,result,batch,posi
     for _,book in ipairs(books) do
         local index=#rows+1
         rows[index]={text=book.title~='' and book.title or book.bookId,mandatory=book.author,callback=function()
-            if not active() then return end
+            if not ready() then return end
             Popup.close(owner)
             host:showBookRecord(book,{cached_only=true})
             local detail=host._book_detail_view
@@ -497,12 +534,16 @@ local function show_saved_book_results(host,owner,scope,search,result,batch,posi
     menu.onLeftButtonTap=edit_search
     local close_menu=menu.onClose
     menu.onClose=function(widget)
-        if active() then return edit_search() end
-        if host._discovery_menu==widget then return close_menu(widget) end
+        if host._discovery_menu==widget and Popup.current(owner,widget) then
+            if widget._shelf_popup then Popup.close(widget);return true end
+            return close_menu(widget)
+        end
         return true
     end
     local on_close=menu.onCloseWidget
     menu.onCloseWidget=function(widget,...)
+        widget._shelf_closed=true
+        Popup.close(widget)
         if host._discovery_menu==widget then host._discovery_menu=nil end
         require('weread.ui.discovery_request').cancel_search_source(host,widget)
         if on_close then return on_close(widget,...) end
@@ -510,7 +551,7 @@ local function show_saved_book_results(host,owner,scope,search,result,batch,posi
     Popup.show(owner,menu,function() end)
 end
 
-function M:showDiscoverySearch(initial_keyword, refine_saved)
+function M:showDiscoverySearch(initial_keyword)
     local InputDialog = require("ui/widget/inputdialog")
     local owner = self.shelf_view
     if not owner or owner._shelf_closed then return end
@@ -532,9 +573,9 @@ function M:showDiscoverySearch(initial_keyword, refine_saved)
         title = _("Search WeRead"), input = initial_keyword, input_type = "text",
         buttons = {{
             { text = _("Cancel"), id = "close", callback = function() if valid() then Popup.close(owner) end end },
-            { text = _("Search"), is_enter_default = not refine_saved, callback = function()
+            { text = _("Search"), is_enter_default = true, callback = function()
                 if not valid() then return end
-                local keyword = require("weread.lib.search_query").trim(dialog:getInputText())
+                local keyword = Query.trim(dialog:getInputText())
                 if keyword == "" then return end
                 Popup.close(owner)
                 self:loadDiscoveryBatch("search", keyword, 0)
@@ -551,7 +592,7 @@ function M:showDiscoverySearch(initial_keyword, refine_saved)
             end },
             { text = _("Public book search"), callback = function()
                 if not valid() then return end
-                local keyword=require('weread.lib.search_query').trim(dialog:getInputText())
+                local keyword=Query.trim(dialog:getInputText())
                 if keyword=='' then return end
                 Popup.close(owner)
                 self:loadDiscoveryBatch('search',keyword,0,false,false,{public_search=true})
@@ -560,18 +601,15 @@ function M:showDiscoverySearch(initial_keyword, refine_saved)
             { text = _("Recent searches"), callback = function()
                 if valid() then require("weread.ui.recent_searches").open(self, dialog) end
             end },
-            { text = _("Search saved books"), is_enter_default = refine_saved == true, callback = function()
+            { text = _("Search saved books"), callback = function()
                 if not valid() then return end
                 local input=dialog:getInputText()
-                local keyword=require('weread.lib.search_query').trim(input)
+                local keyword=Query.trim(input)
                 if keyword=='' then return end
-                if #keyword>4096 then self:showInfo(_('Search text is too long.'));return end
-                require('weread.ui.discovery_request').search_saved_books(self,dialog,keyword,function()
+                find_saved_books(self,dialog,function()
                     return not self._weread_suspended and valid()
-                end,function(result)
-                    show_saved_book_results(self,owner,current,{
-                        account=account,keyword=keyword,input=#input<=4096 and input or keyword,cursors={},positions={},
-                    },result,1)
+                end,input,keyword,function(query,result)
+                    show_saved_book_results(self,owner,current,query,result,1)
                 end)
             end },
         }},
