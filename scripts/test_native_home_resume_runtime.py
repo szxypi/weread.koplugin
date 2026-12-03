@@ -392,7 +392,8 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
                             duplicate = Path(prepared['duplicate'])
                             equivalent = duplicate.read_bytes()
                             reader('record', path, duplicate=True, sidecar=True)
-                            for mode in ('dispatch_home_swap', 'dispatch_detail_swap'):
+                            for mode in ('dispatch_home_swap', 'dispatch_detail_swap', 'dispatch_auth_epoch',
+                                         'dispatch_view_epoch'):
                                 reader(mode, path)
                             reader('dispatch_touch', path)
                             assert path.read_bytes() == primary

@@ -96,13 +96,15 @@ local function worker(host)
     return host._native_home_resume_worker
 end
 
-function M.can_resume(host,book,id)
-    local scope=host.settings:get_auth_scope()
-    local owner=account(host,scope)
+local function can_resume(book,id,owner)
     local pointer=type(book)=='table' and book.native_home_resume
     return owner~=nil and owned(book,id,owner) and book.home_recent_account==owner
         and type(pointer)=='table' and type(pointer.at)=='number' and pointer.at==book.home_recent_at
         and type(pointer.entry)=='table'
+end
+
+function M.can_resume(host,book,id)
+    return can_resume(book,id,account(host,host.settings:get_auth_scope()))
 end
 
 local function same_reader(host,ctx)
@@ -292,25 +294,43 @@ function M.resume(host)
 end
 
 local function open(host,book,id,view,view_current,detail)
-    if not M.can_resume(host,book,id) or type(view_current)~='function' then return false end
-    local scope=host.settings:get_auth_scope();local owner=account(host,scope)
+    local settings,library,ui=host.settings,host.library_db,host.ui
+    local scope=settings:get_auth_scope();local owner=account(host,scope)
+    if not can_resume(book,id,owner) or type(view_current)~='function' then return false end
+    local source_document=ui and ui.document
+    local file=source_document and source_document.file
+    local shelf=host.shelf_view
+    local home=shelf and shelf._discovery_tab=='home'
     local pointer=book.native_home_resume
     local has_backup=valid_pointer(pointer.xpointer) and valid_digest(pointer.render_sha256)
     M.cancel(host)
     local ctx={scope=scope,owner=owner,view=view,shelf_owner=not detail and view or nil,
-        session=host._reader_session_gen or 0,pointer=pointer}
+        session=host._reader_session_gen or 0,epoch=host.discovery_epoch or 0,pointer=pointer}
     host._native_home_resume=ctx
+    local function session_current()
+        return not host._weread_suspended and host.settings==settings and host.library_db==library
+            and host.ui==ui and (ui and ui.document)==source_document and (not source_document or source_document.file==file)
+            and (host._reader_session_gen or 0)==ctx.session and account(host,scope)==owner
+    end
     local function origin_current()
-        return not host._weread_suspended and (detail and host._book_detail_view==view or not detail and host.shelf_view==view)
-            and view_current() and (host._reader_session_gen or 0)==ctx.session and account(host,scope)==owner
+        return (host.discovery_epoch or 0)==ctx.epoch
+            and (detail and host._book_detail_view==view and host.shelf_view==shelf or not detail and host.shelf_view==view)
+            and view_current() and session_current()
     end
     local function current()
         return host._native_home_resume==ctx and origin_current()
     end
+    local function show_changed(from_detail)
+        host:showInfo(from_detail and _('The saved E-Ink chapter changed or could not be verified. Choose a saved chapter instead.')
+            or _('The saved E-Ink chapter changed or could not be verified. Open the book details to choose a chapter.'))
+    end
     local function fail()
         local live=current();M.cancel(host)
-        if live then host:showInfo(detail and _('The saved E-Ink chapter changed or could not be verified. Choose a saved chapter instead.')
-            or _('The saved E-Ink chapter changed or could not be verified. Open the book details to choose a chapter.')) end
+        if live then show_changed(detail) end
+    end
+    local function current_book()
+        local latest=settings:get_book(id)
+        if can_resume(latest,id,owner) and same(pointer,latest.native_home_resume) then return latest end
     end
     local w=worker(host)
     if not w then fail();return false end
@@ -340,8 +360,8 @@ local function open(host,book,id,view,view_current,detail)
         return {error='unavailable'}
     end,function(value)
         if not current() then if host._native_home_resume==ctx then M.cancel(host) end;return end
-        local latest=host.settings:get_book(id)
-        if not M.can_resume(host,latest,id) or not same(pointer,latest.native_home_resume) then fail();return end
+        local latest=current_book()
+        if not latest then fail();return end
         local reason=type(value)=='table' and value.error
         local alternate=type(value)=='table' and value.resume_entry
         local entry=alternate or pointer.entry
@@ -363,6 +383,19 @@ local function open(host,book,id,view,view_current,detail)
             or value.source_sha256~=pointer.entry.source_sha256
             or alternate and (not Cache.valid_entry(entry,id,scope.vid) or not same_content(pointer.entry,entry)
                 or entry.copy==pointer.entry.copy or not has_backup or value.render_sha256~=pointer.render_sha256) then fail();return end
+        -- Keep the verified copy bound to this tap while closing the overlays.
+        -- A different account, reader or view must not inherit the open.
+        local function dispatch_guard(closed)
+            if host._native_home_resume then return false end
+            if closed then
+                if (host.discovery_epoch or 0)~=ctx.epoch+1 or host.shelf_view or host._book_detail_view
+                    or not session_current() then return false end
+            elseif not origin_current() then return false end
+            if current_book() and Cache.open_current(settings,scope.vid,entry,value) then return true end
+            if closed and home then host:showHome(nil,nil,nil,true) end
+            show_changed(detail and not (closed and home))
+            return false
+        end
         local path=value.path
         local function resume_position(reader)
             local active=reader and reader.weread
@@ -397,7 +430,8 @@ local function open(host,book,id,view,view_current,detail)
         end
         M.cancel(host)
         local restore=has_backup and value.render_sha256==pointer.render_sha256
-        host:openFile(path,M.for_verified_open(path,entry,scope,restore and resume_position or nil,value.open_snapshot.archive))
+        host:openFile(path,M.for_verified_open(path,entry,scope,restore and resume_position or nil,value.open_snapshot.archive),
+            nil,nil,{dispatch_guard=dispatch_guard})
     end)
     if not ok or not started then fail();return false end
     return true

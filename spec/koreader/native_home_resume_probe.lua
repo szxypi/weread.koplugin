@@ -16,6 +16,8 @@ local checkpoint_recovery=input.mode=='checkpoint_no_sidecar'
 local sidecar_case=input.mode:match('^sidecar_')
 local dispatch_swap=input.mode:match('^dispatch_.*_swap$')
 local dispatch_touch=input.mode=='dispatch_touch'
+local dispatch_auth=input.mode=='dispatch_auth_epoch'
+local dispatch_epoch=input.mode=='dispatch_view_epoch'
 if sidecar_case or checkpoint_recovery or dispatch_swap or dispatch_touch then
     local prefs=require('docsettings'):open(input.path)
     if sidecar_case then assert(prefs:readSetting('annotations'),'sidecar fixture lost its original bookmark') end
@@ -1150,18 +1152,41 @@ else
     local downloads=input.mode=='downloads' or input.mode=='downloads_choose' or input.mode=='standard_downloads' or repair
     local quick=input.mode=='quick_home' or input.mode=='quick_shelf' or input.mode=='quick_store' or input.mode=='quick_choose'
     local choose=input.mode=='downloads_choose' or input.mode=='quick_choose' or repair
-    local before_resume,before_pending,swapped,touched
+    local before_resume,before_pending,invalidated,touched,dispatched
     local function read_reminder(entry)
         local scope=assert(host.settings:get_auth_scope())
         return require('weread.lib.native_direct_pending').read(host.library_db,host.settings,scope,entry,
             function() return host.settings:auth_scope_matches(scope) end)
     end
-    if dispatch_swap then
+    if dispatch_swap or dispatch_auth or dispatch_epoch then
         before_resume=assert(host.settings:get_book(id).native_home_resume)
         before_pending=assert(read_reminder(before_resume.entry))
+        local close=host.closeWeReadUI
+        local epoch=host.settings:get('auth_epoch',0)
+        local open_document=host.ui.openFile
+        host.ui.openFile=function(manager,path,...)
+            if path==input.path then dispatched=true end
+            return open_document(manager,path,...)
+        end
+        host.showInfo=function(_,text) message=text end
         local open=host.openFile
         host.openFile=function(widget,path,...)
-            assert(path==input.path and not swapped,'resume chose an unexpected archive')
+            assert(path==input.path and not invalidated,'resume chose an unexpected archive')
+            return open(widget,path,...)
+        end
+        host.closeWeReadUI=function(widget,...)
+            close(widget,...)
+            if invalidated then return end
+            assert(not widget.shelf_view and not widget._book_detail_view,'the old overlays survived closure')
+            invalidated=true
+            if dispatch_auth then
+                widget.settings:set('auth_epoch',epoch+1);widget.settings:flush()
+                return
+            elseif dispatch_epoch then
+                widget.discovery_epoch=widget.discovery_epoch+1
+                return
+            end
+            local path=input.path
             local lfs=require('libs/libkoreader-lfs')
             local stat=assert(lfs.attributes(path))
             local original=assert(io.open(path,'rb'))
@@ -1173,12 +1198,10 @@ else
             assert(stat.ino~=other.ino and stat.size==other.size and stat.modification==other.modification)
             assert(os.rename(path,path..'.verified'))
             assert(os.rename(path..'.dispatch-copy',path))
-            swapped=true
-            return open(widget,path,...)
         end
     elseif dispatch_touch then
-        local open=host.openFile
-        host.openFile=function(widget,path,...)
+        local open=host.ui.openFile
+        host.ui.openFile=function(manager,path,...)
             assert(path==input.path,'resume chose an unexpected archive')
             local lfs=require('libs/libkoreader-lfs')
             local stat=assert(lfs.attributes(path))
@@ -1189,7 +1212,7 @@ else
             local observed=assert(lfs.attributes(path))
             assert(observed.ino==stat.ino and observed.modification==stat.modification and observed.change~=stat.change)
             touched=true
-            return open(widget,path,...)
+            return open(manager,path,...)
         end
     end
     if damage then host.showInfo=function(_,text) message=text end end
@@ -1273,17 +1296,20 @@ else
         end
         action:onTapFooterAction()
     else view.on_select(selected,'books') end
-    if dispatch_swap then
-        pump(function() return Reader.instance and Reader.instance.weread and not Reader.instance.after_open_callback end)
-        local reader=Reader.instance
-        local active=reader.weread
-        assert(swapped and reader.document.file==input.path)
-        assert(not active._native_home_verified_open and not active._native_home_resume and not active._native_direct_reconnect,
-            'offline resume gave the replacement archive the verified reader session')
-        assert(not reader.document:isXPointerInCurrentPage(before_resume.xpointer),
-            'offline resume applied the previous reading position to the replacement')
-        reader:onClose(false)
-        assert(os.rename(input.path..'.verified',input.path))
+    if dispatch_swap or dispatch_auth or dispatch_epoch then
+        pump(function() return invalidated end)
+        assert(not dispatched and not Reader.instance,
+            'offline resume dispatched a cached chapter whose proof changed during menu closure')
+        if dispatch_swap then
+            assert(message and host.shelf_view and host.shelf_view~=view and host.shelf_view._discovery_tab=='home',
+                'late refusal did not return to the saved Home view')
+            assert(os.rename(input.path..'.verified',input.path))
+        else
+            assert(not host.shelf_view,'stale Home view was restored after a scope change')
+            if dispatch_auth then
+                host.settings:set('auth_epoch',host.settings:get('auth_epoch')-1);host.settings:flush()
+            end
+        end
         local saved=assert(require('weread.lib.settings'):new():get_book(id).native_home_resume)
         assert(saved.entry.copy==before_resume.entry.copy and saved.at==before_resume.at
             and saved.xpointer==before_resume.xpointer and saved.render_sha256==before_resume.render_sha256,

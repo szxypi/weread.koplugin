@@ -80,7 +80,18 @@ local function fixture()
         closeBusy=function(self) self.busy_message=nil end,
         showInfo=function(_,message) state.message=message end,
         showBookMenu=function(self) self._book_detail_view={};return self._book_detail_view end,
-        openFile=function(_,file,callback) state.path=file;state.opened=callback end,
+        showHome=function(self,_,_,_,cached)
+            assert(cached);self.shelf_view={_discovery_tab='home'}
+        end,
+        openFile=function(self,file,callback,_,_,options)
+            local guard=assert(options.dispatch_guard)
+            if not guard(false) then return false end
+            self.discovery_epoch=(self.discovery_epoch or 0)+1
+            self.shelf_view,self._book_detail_view=nil,nil
+            if state.on_close then state.on_close() end
+            if not guard(true) then return false end
+            state.path=file;state.opened=callback
+        end,
         _native_home_resume_worker={start=function(_,task,callback)
             state.jobs[#state.jobs+1]={task=task,callback=callback};return true end,cancel=function() end}}
     function state.finish(n) local j=state.jobs[n];j.callback(j.task()) end
@@ -139,6 +150,24 @@ s.book.native_home_resume={at=s.book.home_recent_at,entry={book_id='42',chapter_
     copy=0,file_id=entry.file_id,book_version=2,source_sha256=entry.source_sha256}}
 s.jobs[2].callback(checked)
 expect(not s.path and s.message,'changed resume pointer opened an old chapter')
+for name,change in pairs({
+    account=function() s.owner='other' end,
+    reader=function() host.ui.document={file=path} end,
+    epoch=function() host.discovery_epoch=host.discovery_epoch+1 end,
+    pointer=function()
+        local at=s.book.home_recent_at+1
+        s.book.home_recent_at=at
+        s.book.native_home_resume={at=at,entry=entry}
+    end,
+}) do
+    host,s=fixture();Resume.record(host);s.finish(1)
+    host.shelf_view={_discovery_tab='home'}
+    s.on_close=change
+    assert(Resume.open(host,s.book,'42',host.shelf_view,function() return true end));s.finish(2)
+    expect(not s.path and s.patches==1,'closed Home dispatched or changed native history: '..name)
+    expect((host.shelf_view~=nil)==(name=='pointer') and (s.message~=nil)==(name=='pointer'),
+        'late refusal used the wrong view or notification: '..name)
+end
 host,s=fixture();Resume.record(host);s.finish(1);s.book.home_recent_account='other'
 expect(not Resume.can_resume(host,s.book,'42'),'other account home pointer accepted')
 host,s=fixture();Resume.record(host);s.finish(1);host._book_detail_view=view
