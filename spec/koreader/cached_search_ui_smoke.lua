@@ -799,6 +799,10 @@ elseif full and no_catalog then
         assert(found)
     end
 end
+if os.getenv('WEREAD_TEST_CACHED_REFINE')=='1' then
+    local probe=dofile(assert(arg[0]:match('^(.*)/[^/]+$'))..'/refine_downloaded_search_probe.lua')
+    owner=probe(plugin,'_cached_book_search_owner',wait,evidence..'/cached-search-refinement.png')
+end
 UI:forceRePaint();Device.screen:shot(evidence..'/cached-search-results.png')
 local target=owner.value[count];local selected
 if alternate_full then

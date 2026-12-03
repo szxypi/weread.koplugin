@@ -8,6 +8,7 @@ function UI:scheduleIn(delay,task)
     tasks[#tasks+1]={at=now+delay,run=task}
     table.sort(tasks,function(a,b) return a.at<b.at end)
 end
+function UI:nextTick(task) self:scheduleIn(0,task) end
 function UI:unschedule(task) for i=#tasks,1,-1 do if tasks[i].run==task then table.remove(tasks,i) end end end
 local function next_task()
     local task=assert(table.remove(tasks,1));now=task.at;task.run()
@@ -23,7 +24,6 @@ package.preload['ffi/util']=function() return {template=function(value,...)
     local args={...};return (value:gsub('%%(%d+)',function(i) return tostring(args[tonumber(i)]) end))
 end} end
 package.preload['weread.lib.plugin_util']=function() return {tr=function(value) return value end} end
-package.preload['weread.ui.shelf_popup']=function() return {redraw=function(_,fn) fn() end,close=function() end} end
 local page=1
 package.preload['weread.lib.source_context']=function() return {location=function() return {page=page} end,
     same_location=function(a,b) return a and b and a.page==b.page end} end
@@ -79,9 +79,10 @@ function host:cancelBookSearch() Search.cancel(self) end
 function host:showBusy(_,cancel) self.busy_message={cancel=cancel} end
 function host:closeBusy() self.busy_message=nil end
 function host:showInfo(text) self.message=text end
-function host:showList(_,items)
-    local menu={item_table=items,redraws=0}
-    function menu.switchItemTable(widget,_,new) widget.item_table=new;widget.redraws=widget.redraws+1 end
+function host:showList(_,items,_empty,options)
+    local menu={item_table=items,redraws=0,page=1,left_icon=options.left_icon}
+    function menu.switchItemTable(widget,_,new) widget.item_table=new;widget.page=1;widget.redraws=widget.redraws+1 end
+    function menu.onGotoPage(widget,target) widget.page=target end
     return menu
 end
 local function start()
@@ -123,6 +124,31 @@ owner.menu.item_table[4].callback()
 UI:close(owner.menu)
 expect(open_cancels==1 and not host._native_direct_search and not navigated.callbacks.is_current(),
     'closing results left their pending navigation active')
+do
+    local original=start();finish(workers[#workers])
+    local menu,items=original.menu,original.menu.item_table
+    menu:onGotoPage(2);menu.itemnumber=3
+    menu:onLeftButtonTap()
+    local prompt=assert(original.input)
+    expect(menu.left_icon=='appbar.search' and prompt.input=='needle' and prompt.buttons[1][2].is_enter_default,
+        'E-Ink search did not offer an editor with the current keyword and case mode')
+    UI:close(prompt)
+    expect(host._native_direct_search==original and menu.item_table==items and menu.page==2 and menu.itemnumber==3,
+        'closing the E-Ink editor lost the result page')
+    menu:onLeftButtonTap()
+    prompt=assert(original.input);prompt.input='Second query';prompt.buttons[2][1].callback()
+    local candidate,pending_worker=assert(host._native_direct_search),workers[#workers]
+    host.busy_message.cancel();pending_worker:complete()
+    expect(host._native_direct_search==original and not candidate.job and menu.item_table==items
+        and menu.page==2 and menu.itemnumber==3,'cancelled E-Ink refinement replaced the results')
+    menu:onLeftButtonTap()
+    prompt=assert(original.input);prompt.input='Second query';prompt.buttons[2][1].callback()
+    local completed=assert(host._native_direct_search)
+    finish(workers[#workers])
+    expect(completed.finished and completed.menu==menu and menu.item_table~=items and menu.page==1 and not menu.itemnumber
+        and completed.keyword=='Second query' and completed.ignore_case,'E-Ink refinement did not publish the new query')
+    Search.cancel(host)
+end
 seconds_per_scan=.36
 owner=start();worker=workers[#workers]
 worker:complete();next_task();worker:complete();next_task();worker:complete();next_task()

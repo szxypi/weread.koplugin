@@ -2,6 +2,7 @@
 local UI=require('ui/uimanager')
 local Time=require('ui/time')
 local Popup=require('weread.ui.shelf_popup')
+local Query=require('weread.ui.downloaded_search_query')
 local Cache=require('weread.lib.native_direct_cache')
 local Plan=require('weread.lib.native_cached_search_plan')
 local Context=require('weread.lib.source_context')
@@ -34,7 +35,7 @@ function M.cancel(host)
     local navigation=owner.navigation;owner.navigation=nil
     if navigation then navigation.cancel(host) end
     local input,menu=owner.input,owner.menu;owner.input=nil;owner.menu=nil
-    if input then UI:close(input) end
+    if input and not menu then UI:close(input) end
     if menu then menu._shelf_closed=true;Popup.close(menu);UI:close(menu) end
     if owner.online_owner then require('weread.ui.book_search').downloaded_closed(host,owner.online_owner) end
 end
@@ -42,7 +43,7 @@ function M.on_view_changed(host)
     local owner=host._native_direct_search
     if owner and not current(host,owner) then M.cancel(host) end
 end
-local render,start
+local render,start,query_actions
 render=function(host,owner)
     if not current(host,owner) or not owner.menu then return end
     Popup.redraw(owner.menu,function()
@@ -116,10 +117,12 @@ start=function(host,owner)
     if not current(host,owner) or owner.job or owner.navigation or owner.finished or owner.limit or owner.show_previous then return end
     local ok,worker=pcall(function() return owner.worker or require('weread.lib.memory_worker'):new{
         scheduler=UI,codec=host.client,max_bytes=8*1024*1024,timeout=180,fast_start=true} end)
-    if not ok then host:showInfo(_('Could not search downloaded chapters.'));return end
+    if not ok or not worker then
+        Query.finish(host,query_actions,owner,false);host:showInfo(_('Could not search downloaded chapters.'));return
+    end
     owner.worker=worker;local job={};owner.job=job
     host:showBusy(_('Searching downloaded chapters…\nTap or press a key to stop.'),function()
-        if owner.job==job then stop(host,owner);render(host,owner) end
+        if owner.job==job then Query.finish(host,query_actions,owner,false) end
     end);job.busy=host.busy_message
     local function auth_current() return host.settings:auth_scope_matches(owner.scope) end
     local step
@@ -142,15 +145,15 @@ start=function(host,owner)
                 if type(result)=='table' then
                     queue,coverage=Plan.group(result.rows,owner.entry.book_id,owner.scope.vid,owner.entry,result.catalog)
                 end
-                if not queue then stop(host,owner);render(host,owner);host:showInfo(_('Could not search downloaded chapters.'));return end
+                if not queue then Query.finish(host,query_actions,owner,false);host:showInfo(_('Could not search downloaded chapters.'));return end
                 owner.queue,owner.coverage,owner.loaded=queue,coverage,true;later()
             end)
-            if not called or not started then stop(host,owner);render(host,owner);host:showInfo(_('Could not search downloaded chapters.')) end
+            if not called or not started then Query.finish(host,query_actions,owner,false);host:showInfo(_('Could not search downloaded chapters.')) end
             return
         end
         local chapter=owner.queue[owner.index]
         if not chapter then
-            owner.finished=true;owner.next_batch=nil;stop(host,owner);render(host,owner);return
+            owner.finished=true;owner.next_batch=nil;Query.finish(host,query_actions,owner,true);return
         end
         local requests=Plan.requests(owner,job.single_scan and 1 or M.MAX_SCANS_PER_WORKER)
         local used=owner.next_batch and 0 or #owner.value
@@ -185,15 +188,24 @@ start=function(host,owner)
             end
             if not owner.next_batch and #owner.value>=M.MAX_RESULTS then
                 owner.finished=not owner.queue[owner.index];owner.limit=not owner.finished
-                stop(host,owner);render(host,owner);return
+                Query.finish(host,query_actions,owner,true);return
             end
             -- The modal stop dialog owns input until accepted results can be shown.
             later()
         end)
-        if not called or not started then stop(host,owner);render(host,owner);host:showInfo(_('Could not search downloaded chapters.')) end
+        if not called or not started then Query.finish(host,query_actions,owner,false);host:showInfo(_('Could not search downloaded chapters.')) end
     end
     step()
 end
+local function new_query(_host,context)
+    local owner={search_context=context,queue={},index=1,copy=1,from=1,checked=0,unavailable=0,unresolved=0,value={},batch=1}
+    for key,value in pairs(context) do owner[key]=value end
+    return owner
+end
+query_actions={key='_native_direct_search',case_key='ignore_case',current=current,cancel=M.cancel,
+    stop=stop,render=render,render_pending=true,start=start,new_search=new_query,
+    unicode_available=function() return require('weread.lib.unicode_search').available() end}
+
 function M.open(host,entry,initial_keyword,online_owner)
     if initial_keyword~=nil and (type(initial_keyword)~='string' or #initial_keyword>160
         or initial_keyword:find('[%z%c]')) then return false end
@@ -211,37 +223,11 @@ function M.open(host,entry,initial_keyword,online_owner)
     if online_owner then
         if host._book_search_owner~=online_owner or host._cached_book_search_owner or host._native_direct_search then return false end
     elseif host.cancelBookSearch then host:cancelBookSearch() else M.cancel(host) end
-    local owner={reader=reader,document=doc,file=doc.file,scope=scope,account=host.library_db:accountKey(),
-        location=at,session=host._reader_session_gen or 0,entry=entry,online_owner=online_owner,queue={},index=1,copy=1,from=1,
-        checked=0,unavailable=0,unresolved=0,value={},batch=1}
+    local context={reader=reader,document=doc,file=doc.file,scope=scope,account=host.library_db:accountKey(),
+        location=at,session=host._reader_session_gen or 0,entry=entry,online_owner=online_owner}
+    local owner=new_query(host,context)
     host._native_direct_search=owner
-    local input
-    local function search(ignore_case)
-        return function()
-            if not current(host,owner) or owner.input~=input then return end
-            local keyword=input:getInputText();local normalized=require('weread.lib.source_dom').normalize(keyword)
-            if type(keyword)~='string' or #keyword>160 or keyword:find('[%z%c]') or not normalized or normalized=='' then return end
-            owner.keyword=keyword;owner.ignore_case=ignore_case;owner.input=nil;UI:close(input)
-            local menu=host:showList(_('Downloaded search results'),{{text=_('Searching downloaded chapters…'),select_enabled=false}})
-            if not menu then M.cancel(host);return end
-            owner.menu=menu;local closed=menu.onCloseWidget
-            menu.onCloseWidget=function(instance,...)
-                instance._shelf_closed=true;Popup.close(instance)
-                if host._native_direct_search==owner then owner.menu=nil;M.cancel(host) end
-                if closed then return closed(instance,...) end
-            end
-            render(host,owner);start(host,owner)
-        end
-    end
-    input=require('ui/widget/inputdialog'):new{title=_('Search downloaded chapters (ignores spaces)'),input=initial_keyword or '',buttons={{
-        {text=_('Cancel'),callback=function() if current(host,owner) then M.cancel(host) end end},
-        {text=_('Search (match case)'),is_enter_default=true,callback=search(false)}},{
-        {text=_(require('weread.lib.unicode_search').available() and 'Search (ignore case)' or 'Search (ignore English case)'),callback=search(true)}}}}
-    owner.input=input;local closed=input.onCloseWidget
-    input.onCloseWidget=function(instance,...)
-        if owner.input==instance and host._native_direct_search==owner then owner.input=nil;M.cancel(host) end
-        if closed then return closed(instance,...) end
-    end
-    UI:show(input);input:onShowKeyboard();return true
+    if Query.prompt(host,query_actions,owner,initial_keyword) then return true end
+    M.cancel(host);return false
 end
 return M

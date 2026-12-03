@@ -182,6 +182,7 @@ def main():
     parser.add_argument('--cached-canonical-case', choices=('source','query'))
     parser.add_argument('--cached-restore-catalog', action='store_true')
     parser.add_argument('--cached-limit', action='store_true')
+    parser.add_argument('--cached-refine', action='store_true', help='Check editing a completed local case-sensitive query')
     parser.add_argument('--cached-large-uid', action='store_true')
     parser.add_argument('--cb-cloud-single', action='store_true')
     parser.add_argument('--cb-sync-noack', action='store_true')
@@ -232,12 +233,14 @@ def main():
     if (args.cached_signed_out or args.cached_no_catalog or args.cached_newer_catalog or args.cached_full or args.cached_incomplete
             or args.cached_alternate_full or args.cached_sparse_full or args.cached_dense_chapter
             or args.cached_damaged or args.cached_legacy_copies or args.cached_dual or args.cached_ignore_case or args.cached_restore_catalog
-            or args.cached_limit or args.cached_large_uid) and args.probe!='cached-search':
+            or args.cached_limit or args.cached_large_uid or args.cached_refine) and args.probe!='cached-search':
         parser.error('cached search options require --probe cached-search')
     if args.cached_restore_catalog and (not args.cached_no_catalog or args.cached_signed_out or args.cached_full or args.search_cb):
         parser.error('catalog restore fixture requires signed-in ordinary cached search without a catalog')
     if args.cached_limit and (args.cached_no_catalog or args.cached_signed_out or args.cached_ignore_case):
         parser.error('limited search fixture requires a signed-in cached book and catalog')
+    if args.cached_refine and (args.cached_limit or args.cached_restore_catalog or args.cached_ignore_case):
+        parser.error('refinement starts from a completed case-sensitive search')
     if args.search_long_catalog and (args.probe not in ('book-search','cached-search')
             or args.search_large_uid or args.cached_large_uid or args.cached_full or args.cached_limit
             or args.search_current_fallback or args.search_select_chapter or args.search_local_download):
@@ -392,6 +395,7 @@ def main():
                                         WEREAD_TEST_CACHED_CANONICAL_CASE=args.cached_canonical_case or '',
                                         WEREAD_TEST_CACHED_RESTORE_CATALOG='1' if args.cached_restore_catalog else '0',
                                         WEREAD_TEST_CACHED_LIMIT='1' if args.cached_limit else '0',
+                                        WEREAD_TEST_CACHED_REFINE='1' if args.cached_refine else '0',
                                         WEREAD_TEST_CACHED_LARGE_UID='1' if args.cached_large_uid else '0',
                                         WEREAD_TEST_CB_CLOUD_SINGLE='1' if args.cb_cloud_single else '0',
                                         WEREAD_TEST_CB_SYNC_NOACK='1' if args.cb_sync_noack else '0',
@@ -579,6 +583,9 @@ def main():
                     print('PASS: '+str(log));return
                 marker=b'\nWEREAD_CACHED_SEARCH_UI='
                 assert raw.count(marker)==1, 'missing cached search result'
+                if args.cached_refine:
+                    assert b'PASS: downloaded search refinement preserved the old page' in raw
+                    assert (root/'evidence/cached-search-refinement.png').is_file()
                 value=json.loads(raw.split(marker,1)[1].splitlines()[0])
                 unavailable = 0 if args.cached_no_catalog or args.cached_long_full or args.cached_newer_catalog else (
                     LONG_CATALOG_SIZE-2 if args.search_long_catalog or args.cached_sparse_full else 1)

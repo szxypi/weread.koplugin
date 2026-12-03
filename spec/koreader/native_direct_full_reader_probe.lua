@@ -178,6 +178,8 @@ if input.search_recovery then
     local unavailable=tr('Chapter list unavailable; only indexed downloads were searched.')
     assert(find_item(owner.menu,format(coverage,2,3,1)) and not find_item(owner.menu,unavailable),
         'saved catalog did not report unique chapters and the missing download')
+    local refine=dofile(assert(arg[1])..'/spec/koreader/refine_downloaded_search_probe.lua')
+    refine(host,'_native_direct_search',pump)
     Search.cancel(host)
     local db=assert(host.library_db:open())
     db:exec("UPDATE native_direct_catalog_estimate SET payload='{}'")

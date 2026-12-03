@@ -5,6 +5,7 @@ local UI={}
 function UI:show(widget) displayed=widget end
 function UI:close(widget) if widget and widget.onCloseWidget then widget:onCloseWidget() end end
 function UI:scheduleIn(_delay,task) scheduled=task end
+function UI:nextTick(task) self:scheduleIn(0,task) end
 function UI:unschedule(task) if scheduled==task then scheduled=nil end end
 package.preload['ui/uimanager']=function() return UI end
 package.preload['ui/time']=function() return {now=function() return now end,ms=function(value) return value end} end
@@ -17,9 +18,6 @@ package.preload['ffi/util']=function() return {template=function(text,...)
     local values={...};return (text:gsub('%%(%d+)',function(index) return tostring(values[tonumber(index)]) end))
 end} end
 package.preload['weread.lib.plugin_util']=function() return {tr=function(value) return value end} end
-package.preload['weread.ui.shelf_popup']=function() return {redraw=function(_menu,callback) callback() end,
-    close=function(menu) if menu then menu._shelf_popup=nil end end,
-    show=function(menu,dialog) menu._shelf_popup=dialog;UI:show(dialog);return true end} end
 package.preload['ui/widget/confirmbox']=function() return {new=function(_self,options) return options end} end
 local output_path='/new-full.epub'
 local catalog_rows,catalog_writes,catalog_save_ok=nil,0,true
@@ -118,11 +116,12 @@ function host:closeBusy() self.busy_message=nil end
 function host:showInfo(value) self.info=value end
 function host:showTransientInfo(value) self.notice=value end
 function host:isNetworkOnline() error('local search attempted a network check') end
-function host:showList(_title,items)
-    local menu={items=items,rebuilds=0}
+function host:showList(_title,items,_empty,options)
+    local menu={items=items,item_table=items,rebuilds=0,page=1,left_icon=options.left_icon}
     function menu.switchItemTable(widget,_label,next_items)
-        widget.items=next_items;widget.rebuilds=widget.rebuilds+1
+        widget.items=next_items;widget.item_table=next_items;widget.page=1;widget.rebuilds=widget.rebuilds+1
     end
+    function menu.onGotoPage(widget,page) widget.page=page end
     return menu
 end
 local chapters={{chapterUid='1',title='First'},{chapterUid='2',title='Second'},{chapterUid='3',title='Not downloaded'}}
@@ -172,6 +171,56 @@ expect(owner.menu.items[1].text=='Downloaded search: 2 of 3 chapters checked; 1 
 hit_item(owner,2).callback()
 expect(navigations==1 and owner.navigation.row.chapterUid==2,'cached result did not start guarded navigation')
 Cached.cancel(host)
+
+do
+    local original=open(chapters,true)
+    for _index=1,2 do worker:complete();task=scheduled;scheduled=nil;task() end
+    local menu=original.menu
+    menu:onGotoPage(2);menu.itemnumber=4
+    local items=menu.item_table
+    local old_hit=hit_item(original,2)
+    local function edit()
+        menu:onLeftButtonTap()
+        return assert(original.input)
+    end
+    local function preserved()
+        return host._cached_book_search_owner==original and menu.item_table==items and menu.page==2 and menu.itemnumber==4
+    end
+    local prompt=edit()
+    expect(menu.left_icon=='appbar.search' and prompt.input=='needle' and prompt.buttons[2][1].is_enter_default,
+        'edit search did not prefill the text and keep the current case mode as Enter default')
+    prompt.buttons[1][1].callback()
+    expect(preserved() and not original.input and not menu._shelf_popup,'cancelling edit replaced the original results')
+    prompt=edit();UI:close(prompt)
+    expect(preserved() and not original.input,'Back from edit replaced the original results')
+    prompt=edit()
+    menu:onGotoPage(1);menu:onGotoPage(2)
+    prompt.buttons[1][2].callback()
+    expect(preserved() and not original.input and not host.busy_message,'returning to a page accepted its old editor callback')
+    prompt=edit();prompt.input='second keyword';prompt.buttons[1][2].callback()
+    local candidate=assert(host._cached_book_search_owner)
+    expect(candidate~=original and candidate.refinement.previous==original and candidate.job
+        and menu.item_table==items and menu.page==2 and menu.itemnumber==4,'pending refinement replaced the original result page')
+    local late=worker
+    host.busy_message.cancel();late:complete()
+    expect(preserved() and not candidate.job,'a cancelled worker replaced the result page')
+    prompt=edit();prompt.input='second keyword';prompt.buttons[1][2].callback()
+    worker.callback(nil)
+    expect(preserved() and host.info=='Could not search downloaded chapters.','a failed worker replaced the original results')
+    prompt=edit();prompt.input='second keyword';prompt.buttons[1][2].callback()
+    candidate=assert(host._cached_book_search_owner)
+    for _index=1,2 do worker:complete();task=scheduled;scheduled=nil;task() end
+    expect(candidate.finished and candidate.menu==menu and menu.item_table~=items and menu.page==1 and not menu.itemnumber
+        and candidate.keyword=='second keyword' and last_case==false and original.closed,'completed refinement did not replace the original query')
+    old_hit.callback()
+    expect(not candidate.navigation and navigations==1,'obsolete hit action remained valid after refinement')
+    menu:onLeftButtonTap()
+    prompt=assert(candidate.input)
+    account='different'
+    prompt.buttons[1][2].callback()
+    expect(host._cached_book_search_owner==candidate and not candidate.job,'changed account accepted the stale refinement')
+    Cached.cancel(host);account='account'
+end
 
 do
     local archived=open({chapters[1]})
