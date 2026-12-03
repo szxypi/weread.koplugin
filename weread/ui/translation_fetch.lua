@@ -131,7 +131,13 @@ end
 M.open_copy=open_copy
 M.is_current=current
 M.capture_owner=owner
-local function saved_entry(o)
+local function relocated_entry(host,o,entry)
+    local copy,reason=require('weread.lib.translation_saved_copies').find_relocated(host.library_db,o.account,
+        o.file,o.book_id,o.source.identity.file_id,entry.file_id)
+    if copy and copy.bytes~=entry.bytes then return nil,'invalid' end
+    return copy,reason
+end
+local function saved_entry(host,o,with_relocation)
     local copies=o.doc_settings:readSetting('weread_translation_copies',{})
     local dir=o.file:match('^(.*)/[^/]+$')
     for _,key in ipairs({'__range_'..o.source.chapter_uid,'__full',o.source.chapter_uid}) do
@@ -140,21 +146,42 @@ local function saved_entry(o)
             and entry.source_file_id==o.source.identity.file_id and type(entry.path)=='string' and #entry.path<=4096
             and not entry.path:find('[%z%c]') and entry.path:match('^(.*)/[^/]+$')==dir and entry.path~=o.file
             and type(entry.file_id)=='string' and #entry.file_id==64 and entry.file_id:match('^[a-f0-9]+$') then
+            if with_relocation then
+                local relocated,reason=relocated_entry(host,o,entry)
+                if relocated then return entry,o,nil,relocated end
+                if reason then return end
+            end
             local info=stat(entry.path)
             if info and info.mode=='file' and info.size==entry.bytes
                 and not (info.ino==o.stat.ino and info.dev==o.stat.dev) then return entry,o,info end
         end
     end
 end
-function M.saved_entry(host)
+function M.saved_entry(host,with_relocation)
     local good,o=pcall(owner,host)
-    if good and o then return saved_entry(o) end
+    if good and o then return saved_entry(host,o,with_relocation) end
+end
+local function open_relocated(host,o,entry,registration,input)
+    local Downloads=require('weread.ui.downloaded_translations')
+    local Store=require('weread.lib.translation_saved_copies')
+    local function active() return current(host,o) end
+    return Open.start(host,o.document,active,function()
+        local copy=Downloads.verify_relocated(registration,o.account)
+        local result=copy and Fetch.saved(input,copy.path)
+        if result and result.ok and result.file_id==entry.file_id and result.bytes==entry.bytes then return copy end
+    end,function(copy)
+        if not copy or not Store.same(registration,relocated_entry(host,o,entry)) then
+            host:showInfo(_('The saved translated copy is unavailable or has changed.'));return false
+        end
+        return Downloads.open_verified(host,o.account,o.scope,copy,active)
+    end,{message=_('Checking saved translation…'),max_bytes=64*1024})
 end
 function M.open_saved(host)
-    local entry,o,info=M.saved_entry(host)
+    local entry,o,info,relocated=M.saved_entry(host,true)
     if not entry then failed(host);return false end
     local input=input_for(o)
     host:closeWeReadUI()
+    if relocated then return open_relocated(host,o,entry,relocated,input) end
     local job={owner=o,started=os.time()};host.translation_fetch_job=job
     host:showBusy(_('Checking saved translation…'),function() if host.translation_fetch_job==job then M.cancel(host) end end)
     job.busy=host.busy_message
@@ -273,7 +300,7 @@ function M.open_original(host,profile,expected)
     end,{message=_('Checking saved translation…'),max_bytes=64*1024})
 end
 local function offer_saved(host,o,message)
-    if not saved_entry(o) then return false end
+    if not saved_entry(host,o,true) then return false end
     local dialog
     dialog=require('ui/widget/confirmbox'):new{keep_dialog_open=true,
         text=message,ok_text=_('Open saved translated copy'),cancel_text=_('Close'),

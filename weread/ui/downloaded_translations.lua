@@ -62,6 +62,10 @@ local function verify(value,deep,account)
         title=value.title,chapters=chapters,source_hash=value.source_hash,relocated=value.relocated,records=records}
 end
 
+function M.verify_relocated(value,account)
+    if value.relocated then return verify(value,true,account) end
+end
+
 local function matches(value,terms,fold)
     local filename=value.path:match('[^/]+$')
     for _,term in ipairs(terms) do
@@ -121,7 +125,7 @@ local function relocation(host,account,expected,path)
     if evidence=='ambiguous' or id and tostring(id)~=expected.book_id or cache_book and cache_book~=expected.book_id
         or require('weread.lib.native_direct_path').contains(settings,path) or LocalExport.kind(settings,path) then return end
     registered.path,registered.relocated=path,true
-    local ok,verified=pcall(verify,registered,true,account)
+    local ok,verified=pcall(M.verify_relocated,registered,account)
     if ok then return verified end
 end
 
@@ -136,7 +140,7 @@ local function destination_current(copy,account)
         and Isolation.check(copy.source,copy.path,nil,nil,nil,copy.source_hash)
 end
 
-local function open_verified(host,account,scope,copy,context_current)
+function M.open_verified(host,account,scope,copy,context_current)
     if not context_current() then return end
     local sync=host.progress_sync
     if sync and (sync.uploading or sync.pulling) or host.read_report and host.read_report.job then
@@ -240,7 +244,7 @@ function M.open(host,view,current)
                         if not Store.relocate(host.library_db,account,previous,path,safe_to_relink) then
                             unavailable(host);return
                         end
-                        open_verified(host,account,scope,found,live)
+                        M.open_verified(host,account,scope,found,live)
                         -- A busy reader can keep the selection menu open.
                         -- Refresh it from the updated registration in that case.
                         if live() then load(shown,shown.batch) end
@@ -321,7 +325,7 @@ function M.open(host,view,current)
                 work(menu,selected,function() return selection(host,account,copy) end,function(found)
                     if type(found)~='table' or type(found.path)~='string' or type(found.stamp)~='string'
                         or Open.stamp(found.path)~=found.stamp then unavailable(host);return end
-                    open_verified(host,account,scope,found,selected)
+                    M.open_verified(host,account,scope,found,selected)
                 end)
             end,
         })

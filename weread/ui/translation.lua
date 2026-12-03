@@ -312,11 +312,16 @@ local function show_choices(host,profile,owner)
             if host._translation_menu==menu and current(host,owner) then fetch.open_original(host,profile,original) end
         end}
     end
-    if fetch and fetch.saved_entry(host) then
+    local saved, local_copy
+    if fetch then
+        local shortcut, _, info=fetch.saved_entry(host,true)
+        saved,local_copy=shortcut,info
+    end
+    if saved then
         items[#items+1]={text=_('Open saved translated copy'),callback=function()
             if host._translation_menu==menu and current(host,owner) then fetch.open_saved(host) end
         end}
-        if host.ui.annotation and type(host.ui.annotation.annotations)=='table' and #host.ui.annotation.annotations>0 then
+        if local_copy and host.ui.annotation and type(host.ui.annotation.annotations)=='table' and #host.ui.annotation.annotations>0 then
             items[#items+1]={text=_('Copy local annotations to translated copy'),callback=function()
                 if host._translation_menu==menu and current(host,owner) then require('weread.ui.translation_annotations').start(host) end
             end}

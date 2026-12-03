@@ -512,6 +512,44 @@ if offline_process then
     adopt(Reader.instance)
     assert(reader.annotation.annotations[1].page==bookmark and bytes(path)==original and calls==0,
         'returning from a relocated copy changed the original or used the network')
+    local original_page=doc:getCurrentPage()
+    local shortcut_menu,open_relocated=language_item('Open saved translated copy')
+    assert(open_relocated,'the original reader lost the shortcut to the relocated translation')
+    local saved_relocated=relocated..'.fixture-relocated'
+    assert(os.rename(relocated,saved_relocated))
+    write(relocated,archive:sub(1,-2)..string.char((archive:byte(-1)+1)%256))
+    previous=reader;shortcut_menu:onMenuSelect(open_relocated)
+    pump(function() return not plugin._cached_chapter_open end)
+    assert(Reader.instance==previous and doc:getCurrentPage()==original_page
+        and UIManager:getTopmostVisibleWidget().text==tr('The saved translated copy is unavailable or has changed.'),
+        'the original reader used altered bytes from the relocated path')
+    assert(os.rename(saved_relocated,relocated))
+    clean()
+    -- An unrelated file later occupying the old path must not shadow the move.
+    write(copy,bytes(wrong))
+    local ambiguous_path=folder..'/Duplicate.epub'
+    local function edit_registration(sql)
+        local db=assert(plugin.library_db:open())
+        local stmt=db:prepare(sql)
+        stmt:bind(ambiguous_path,relocated):step()
+        stmt:close();db:close()
+    end
+    edit_registration([[INSERT INTO saved_translation_copies
+        (path,source,book_id,chapter_uid,file_id,source_file_id,source_hash,bytes,title,archive_sha256,relocated)
+        SELECT ?,source,book_id,chapter_uid,file_id,source_file_id,source_hash,bytes,title,archive_sha256,relocated
+        FROM saved_translation_copies WHERE path=?]])
+    local _,ambiguous_shortcut=language_item('Open saved translated copy')
+    assert(not ambiguous_shortcut and Reader.instance==previous and doc:getCurrentPage()==original_page,
+        'an ambiguous registration silently became an original-book shortcut')
+    clean()
+    edit_registration('DELETE FROM saved_translation_copies WHERE path=? AND path<>?')
+    shortcut_menu,open_relocated=language_item('Open saved translated copy')
+    shortcut_menu:onMenuSelect(assert(open_relocated))
+    pump(function() return Reader.instance and Reader.instance~=previous and Reader.instance.document.file==relocated end,8)
+    adopt(Reader.instance)
+    assert(plugin._translation_mode=='bilingual' and doc:getCurrentPage()==copy_page
+        and reader.annotation.annotations[1].page==copy_bookmark and bytes(path)==original and bytes(copy)==bytes(wrong) and calls==0,
+        'reopening a moved translation from the original lost its own page, bookmark or language')
     local out=assert(io.open(evidence..'/translation-fetch-offline.json','w'));out:write(require('json').encode{result='PASS',new_process=true,
         original_bookmark_preserved=true,translated_copy_opened=true,bilingual_mode_retained=true,network_requests=0,
         return_from_copy=true,missing_or_changed_original_preserved_page=true,foreign_account_excluded=true,
@@ -519,7 +557,9 @@ if offline_process then
         unavailable_translation_status=true,unavailable_translation_details=true,restored_copy_rechecked=true,
         hidden_and_inflight_selection_cancelled=true,
         local_handoffs=true,original_pending_position_preserved=true,close_upload_attempts=attempts,busy_sync_preserved=true,
-        active_copy_reader_preserved=true,replacement_reopened=true,moved_copy_relinked=true});out:close()
+        active_copy_reader_preserved=true,replacement_reopened=true,moved_copy_relinked=true,
+        original_shortcut_reopened_moved_copy=true,
+        original_shortcut_refused_altered_and_ambiguous_copy=true});out:close()
     reader:onClose(false);print('PASS: new-process offline translation return, same-reader reuse, replacement, bookmark, and account guard');return
 end
 open(path)

@@ -108,6 +108,30 @@ function M.relocate(library,account,previous,path,current)
     return ok
 end
 
+-- Resolve the reverse link without trusting the old path in the original's
+-- sidecar. Check for a second row before accepting any matching registration.
+function M.find_relocated(library,account,source,book_id,source_file_id,file_id)
+    if not account or library:accountKey()~=account or type(library.openRead)~='function' then return end
+    local db=library:openRead()
+    if not db then return end
+    local stmt
+    local ok,copy,reason=pcall(function()
+        if not has_column(db,'relocated') or not has_column(db,'archive_sha256') then return end
+        stmt=db:prepare('SELECT '..columns..[[,archive_sha256,relocated FROM saved_translation_copies
+            WHERE relocated=1 AND source=? AND book_id=? AND source_file_id=? AND file_id=? LIMIT 2]])
+        stmt:bind(source,book_id,source_file_id,file_id)
+        local first=stmt:step()
+        if not first then return end
+        local found=row(first)
+        if stmt:step() or not found then return nil,'invalid' end
+        return found
+    end)
+    if stmt then pcall(stmt.close,stmt) end
+    pcall(db.close,db)
+    if ok and library:accountKey()==account then return copy,reason end
+    return nil,'invalid'
+end
+
 -- The visitor controls the page boundary and verifies files separately.
 -- Structurally invalid registrations are skipped before calling it.
 function M.visit(library,account,before,path,visit)
