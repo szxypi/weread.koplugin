@@ -220,11 +220,12 @@ return function(host,count,home,pump,control,active)
     channel=book('7');source=show(channel)
     picker=choose(source,{1,2})
     local foreign_resume=confirm(picker,true)
+    local foreign_dialog=assert(picker._shelf_popup)
     before=count(article_route)
     library.accountKey=function() return 'different-account' end
     foreign_resume()
     library.accountKey=account_key
-    assert(UI:getTopmostVisibleWidget()==picker,'stale account confirmation left a blocking notification')
+    assert(UI:getTopmostVisibleWidget()==foreign_dialog,'stale account action changed the visible confirmation')
     local replacement=show(channel)
     foreign_resume()
     assert(UI:getTopmostVisibleWidget()==replacement and not host._mp_batch_download
@@ -238,8 +239,8 @@ return function(host,count,home,pump,control,active)
     indexes[channel.book_id]={cache_dir=channel.cache_dir..'-moved'}
     move_resume()
     indexes[channel.book_id]=nil
-    assert(UI:getTopmostVisibleWidget()==picker and not host._mp_batch_download
-        and not active(article_route) and count(article_route)==before,
+    assert(UI:getTopmostVisibleWidget()==picker,'confirmed stale cache target left a blocking notification')
+    assert(not host._mp_batch_download and not active(article_route) and count(article_route)==before,
         'an old selection was accepted after its cache target moved')
 
     assert(opened==0 and writes==count('/web/book/read'),'batch opened a reader or sent reading data')
