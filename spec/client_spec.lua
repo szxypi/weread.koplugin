@@ -882,7 +882,7 @@ production.json_encode = function(_self, payload)
     expect(payload == decoded_payload, "gateway sent the unchecked input body")
     return '{"api_name":"/shelf/sync","skill_version":"test-skill"}'
 end
-gateway_options.headers.Authorization = "Bearer wrk-some-other-key"
+gateway_options.headers.Authorization = "Bearer wrk-xxxxxxxx-other"
 blocked(gateway_options)
 gateway_options.headers.Authorization = "Bearer " .. fixture_key
 local socket_http = require("socket.http")
