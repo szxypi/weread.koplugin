@@ -96,13 +96,14 @@ local function saved_target(book,id,account)
     if not wire then return end
     local source=require('weread.ui.read_resume').position(pending.source_position,id)
     local version=Identity.version(book.bookVersion)
-    if not source or source.chapter_uid~=wire.chapter_uid
-        or version~=0 and source.book_version~=version then return end
+    if not source or version~=0 and source.book_version~=version then return end
+    if source.chapter_uid~=wire.chapter_uid
+        and source.chapter_uid~=require('weread.ui.book_reading').local_chapter_hint(pending,id,account) then return end
     local dispatch=book.source_dispatch
     if dispatch and (type(dispatch)~='table' or not dispatch.account
         or dispatch.account==account and (dispatch.schema~=1 or dispatch.book_id~=id
             or Readback.same_wire_position(pending,dispatch.position))) then return end
-    local stamp=Crypto.sha256_hex(table.concat({account,id,source.chapter_uid,wire.chapter_idx,
+    local stamp=Crypto.sha256_hex(table.concat({account,id,wire.chapter_uid,source.chapter_uid,wire.chapter_idx,
         wire.chapter_offset,string.format('%.17g',pending.percent),version,source.book_version,source.chapter_offset,
         source.file_id,source.basis,source.raw_sha256,source.render_path},'\0'))
     return stamp,source
@@ -146,7 +147,9 @@ local function standard(settings,account,rows,titles)
                         attempt=nil
                     end
                     if local_position.kind=='pending' then
-                        local_position.resume_stamp=saved_target(book,id,account)
+                        local stamp,source=saved_target(book,id,account)
+                        local_position.resume_stamp=stamp
+                        if source then local_position.chapter_uid=source.chapter_uid end
                         local intent=OfflineIntent.queued(book,id,account)
                         if intent then
                             local_position.checkpoint_cancel_id=intent.id

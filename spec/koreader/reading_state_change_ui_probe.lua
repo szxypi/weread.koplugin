@@ -288,11 +288,13 @@ local ok,reason=pcall(function()
     local function position(id,uid,percent)
         return {book_id=id,chapter_uid=uid,chapter_idx=2,chapter_offset=123,percent=percent,summary='fixture-private-summary'}
     end
-    local function source_text()
+    local function source_text(format)
         local paragraphs={}
         for index=1,100 do
-            paragraphs[#paragraphs+1]='<p>离线待同步验证独立段落 '..index..'。'..string.rep('当前段落阅读测试。',20)..'</p>'
+            local text='离线待同步验证独立段落 '..index..'。'..string.rep('当前段落阅读测试。',20)
+            paragraphs[#paragraphs+1]=format=='web_txt' and text or '<p>'..text..'</p>'
         end
+        if format=='web_txt' then return table.concat(paragraphs,'\n\n') end
         return '<html><body>'..table.concat(paragraphs)..'</body></html>'
     end
     local function publish_native_reminder(settings,scope,current)
@@ -306,6 +308,50 @@ local ok,reason=pcall(function()
                 source_sha256=sha256(raw),source_channel='eink',coordinate_source_authoritative=false,
                 missing_images=0,xhtml=raw,css='',assets={}},current))
     end
+    local function seed_resume_book(id,uid,version,percent,format,estimated)
+        local settings=plugin.settings
+        local account=plugin.library_db:accountKey()
+        local Content=require('weread.lib.content')
+        local Identity=require('weread.lib.book_file_identity')
+        local Source=require('weread.lib.position_source')
+        local chapter={chapterUid=uid,chapterIdx=2,title='已保存章节',wordCount=3000}
+        local chapters={chapter}
+        local book=assert(settings:get_book(id))
+        book.bookVersion=version
+        local raw=source_text(format)
+        local target=assert(require('weread.lib.source_coordinates').build(raw,{format=format}))
+        local anchor=assert(target:locate_point('离线待同步验证独立段落 73。',2))
+        local rendered=format=='web_txt' and assert(Content.txt_to_xhtml(raw)) or raw
+        local reference=assert(Source.capture(book,chapter,raw,format))
+        local path
+        if estimated then
+            book._library_account_key=account
+            table.insert(chapters,1,{chapterUid='98',chapterIdx=1,title='估算位置所在的章节',wordCount=20000})
+            path=assert(Content.save_book_epub(settings,book,chapters,{['98']='<html><body><p>合成首章</p></body></html>',
+                [uid]=rendered},'pending-estimated-chapter',nil,'',nil,Identity.capture(book),{[uid]=reference}))
+            book.cached_full_book=path
+        else
+            path=assert(Content.save_chapter_epub(settings,book,chapter,rendered,nil,nil,Identity.capture(book),reference))
+        end
+        book.cached_chapters={[uid]=path};book.chapters=chapters
+        expect(Content.save_catalog_cache(plugin.client,settings,book,chapters))
+        local books=settings:get('books',{});books[id]=book;settings:set('books',books);settings:flush()
+        local snapshot=assert(require('weread.lib.cached_book_search').snapshot(path,id,uid),
+            'could not verify synthetic origin source for '..id..'/'..uid)
+        expect(snapshot.identity.book_version==version)
+        local saved=position(id,estimated and '98' or uid,percent)
+        saved.source_position={book_id=id,chapter_uid=uid,chapter_offset=anchor.co,
+            file_id=snapshot.identity.file_id,book_version=version,raw_sha256=snapshot.record.raw_sha256,
+            render_path=snapshot.record.render_path,basis=target.basis,upload_verified=false}
+        if estimated then
+            saved.is_full_book=true;saved.chapter_idx=1
+            saved.source_view=assert(require('weread.lib.source_view').capture({page=23,pages=50,pos=0,height=1000,
+                viewport_height=600,view_mode='page',rendering_hash=1,xpointer='/body/DocFragment[2]/body/div/p/text().2'},
+                account,saved.source_position))
+        end
+        expect(settings:patch_reading_state(id,{pending_upload_account=account,pending_upload_reason='offline',
+            pending_upload_position=saved}))
+    end
     local function seed_positions()
         local settings=plugin.settings
         local account=plugin.library_db:accountKey()
@@ -313,32 +359,8 @@ local ok,reason=pcall(function()
             ['43']='发出后未核对的图书',['44']='外账号试验书'}) do
             expect(settings:remember_catalog_book(id,{book_id=id,title=title}))
         end
-        local Content=require('weread.lib.content')
-        local Identity=require('weread.lib.book_file_identity')
-        local Source=require('weread.lib.position_source')
-        local raw=source_text()
-        local target=require('weread.lib.source_coordinates').build(raw,{format='web_xhtml'})
-        local anchor=assert(target:locate_point('离线待同步验证独立段落 73。',2))
-        local function seed_book(id,uid,version,percent)
-            local chapter={chapterUid=uid,chapterIdx=2,title='已保存章节',wordCount=3000}
-            local book=assert(settings:get_book(id))
-            book.bookVersion=version
-            local reference=assert(Source.capture(book,chapter,raw,'web_xhtml'))
-            local path=assert(Content.save_chapter_epub(settings,book,chapter,raw,nil,nil,Identity.capture(book),reference))
-            book.cached_chapters={[uid]=path};book.chapters={chapter}
-            expect(Content.save_catalog_cache(plugin.client,settings,book,book.chapters))
-            local books=settings:get('books',{});books[id]=book;settings:set('books',books);settings:flush()
-            local snapshot=assert(require('weread.lib.cached_book_search').snapshot(path,id,uid))
-            expect(snapshot.identity.book_version==version)
-            local saved=position(id,uid,percent)
-            saved.source_position={book_id=id,chapter_uid=uid,chapter_offset=anchor.co,
-                file_id=snapshot.identity.file_id,book_version=version,raw_sha256=snapshot.record.raw_sha256,
-                render_path=snapshot.record.render_path,basis=target.basis,upload_verified=false}
-            expect(settings:patch_reading_state(id,{pending_upload_account=account,pending_upload_reason='offline',
-                pending_upload_position=saved}))
-        end
-        seed_book('41','7',7,18.5)
-        seed_book('CB_resume','10',0,27)
+        seed_resume_book('41','7',7,18.5,'web_xhtml')
+        seed_resume_book('CB_resume','10',0,27,'web_xhtml')
         expect(settings:patch_reading_state('CB_abc',{pending_upload_account=account,pending_upload_reason='upload_readback_unconfirmed',
             pending_upload_position=position('CB_abc','8',36)}))
         expect(settings:patch_reading_state('43',{source_dispatch={schema=1,account=account,book_id='43',
@@ -446,7 +468,7 @@ local ok,reason=pcall(function()
         report.saved_positions=true
         report.filtered_saved_positions=true
     end
-    local function pending_prompt(id,active)
+    local function pending_item(id,active)
         active=active or plugin
         expect(Changes.show(active))
         local changes=assert(active._offline_changes_menu)
@@ -456,14 +478,17 @@ local ok,reason=pcall(function()
         local list=assert(changes._shelf_popup)
         submit_search(search_key(list),id)
         for _,item in ipairs(list.item_table) do
-            if item.position and item.position.kind=='pending' and item.position.book_id==id then
-                list:onMenuSelect(item)
-                local note=assert(list._shelf_popup)
-                expect(note.ok_text==tr('Continue on this device'))
-                return list,note
-            end
+            if item.position and item.position.kind=='pending' and item.position.book_id==id then return list,item end
         end
-        error('pending position did not have a resume action')
+        error('pending position was missing')
+    end
+    local function pending_prompt(id,active,resume_uid)
+        local list,item=pending_item(id,active)
+        if resume_uid then expect(item.position.chapter_uid==resume_uid,'the list used the estimated chapter') end
+        list:onMenuSelect(item)
+        local note=assert(list._shelf_popup,'pending position did not have a resume action')
+        expect(note.ok_text==tr('Continue on this device'))
+        return list,note
     end
     local function verify_resume(id,uid,report_field)
         report.phase='resuming_pending_position'
@@ -700,8 +725,13 @@ local ok,reason=pcall(function()
         local pending=assert(book.pending_upload_position)
         local version=pending.source_position.book_version
         local original=assert(book.cached_chapters[uid])
-        local raw=assert(require('weread.lib.cached_book_search').snapshot(original,id,uid)).record.raw
-        local chapter=assert(Content.load_catalog_cache(plugin.client,settings,book))[1]
+        local snapshot=assert(require('weread.lib.cached_book_search').snapshot(original,id,uid))
+        local format,raw=snapshot.record.format,snapshot.record.raw
+        local chapter
+        for _,item in ipairs(assert(Content.load_catalog_cache(plugin.client,settings,book))) do
+            if item.chapterUid==uid then chapter=item;break end
+        end
+        assert(chapter)
         local parts={chapter}
         if kind=='standard' then
             parts[2]={chapterUid='99',chapterIdx=3,title='尚未下载',wordCount=300}
@@ -719,9 +749,10 @@ local ok,reason=pcall(function()
         lease:release()
         local function save_checkpoint(text)
             local owner=assert(require('weread.lib.book_operation').open(dir,false))
-            local reference=assert(Source.capture(book,chapter,text,'web_xhtml'))
+            local reference=assert(Source.capture(book,chapter,text,format))
             local receipt=assert(Content.store_position_source(workspace,book,chapter,reference))
-            assert(Content.save_full_download_chapter(workspace,chapter,1,text,version,receipt))
+            local rendered=format=='web_txt' and assert(Content.txt_to_xhtml(text)) or text
+            assert(Content.save_full_download_chapter(workspace,chapter,1,rendered,version,receipt))
             owner:release()
         end
         local function pending_unchanged()
@@ -744,7 +775,7 @@ local ok,reason=pcall(function()
         local reader=assert(Reader.instance)
         local active=assert(reader.weread)
         local page=reader:getCurrentPage()
-        local _,note=pending_prompt(id,active)
+        local _,note=pending_prompt(id,active,uid)
         note.ok_callback()
         wait(function() return not active._cached_chapter_open end)
         expect(Reader.instance==reader and reader:getCurrentPage()==page
@@ -752,7 +783,7 @@ local ok,reason=pcall(function()
             'changed paused source displaced the reader or registered another copy')
         close_notice()
         save_checkpoint(raw)
-        local _,obsolete=pending_prompt(id,active)
+        local _,obsolete=pending_prompt(id,active,uid)
         local Open=require('weread.ui.cached_chapter_open')
         local start=Open.start
         local replaced=false
@@ -763,7 +794,8 @@ local ok,reason=pcall(function()
             return start(target,owner,current,task,function(result)
                 if result and result.copy and not replaced then
                     local newer=assert(settings:get_book(id).pending_upload_position)
-                    newer.chapter_offset=newer.chapter_offset+1
+                    if format=='web_txt' and pending.is_full_book then newer.chapter_uid='97'
+                    else newer.chapter_offset=newer.chapter_offset+1 end
                     expect(settings:patch_reading_state(id,{pending_upload_position=newer}))
                     replaced=true
                 end
@@ -778,7 +810,7 @@ local ok,reason=pcall(function()
             'obsolete paused resume published a chapter or overwrote the newer pending point')
         expect(settings:patch_reading_state(id,{pending_upload_position=pending}))
         close_notice()
-        local _,ready=pending_prompt(id,active)
+        local _,ready=pending_prompt(id,active,uid)
         ready.ok_callback()
         wait(function() return not active._cached_chapter_open end)
         expect(Reader.instance and Reader.instance~=reader and Reader.instance.document.file~=original,
@@ -1239,6 +1271,21 @@ local ok,reason=pcall(function()
         verify_paused_resume('41','7','standard','resumed_pending_position_from_paused_full_download')
         verify_paused_resume('CB_resume','10','selected','resumed_pending_position_from_paused_selected_download')
         verify_native_resume()
+        expect(plugin.settings:remember_catalog_book('46',{book_id='46',title='合成整书 TXT'}))
+        expect(plugin.settings:remember_catalog_book('CB_pausedTxt',{book_id='CB_pausedTxt',title='合成导入 TXT'}))
+        seed_resume_book('46','17',7,36,'web_txt',true)
+        seed_resume_book('CB_pausedTxt','18',0,37,'web_txt',true)
+        local proved=assert(plugin.settings:get_book('46').pending_upload_position)
+        local unproved={}
+        for key,value in pairs(proved) do if key~='source_view' then unproved[key]=value end end
+        expect(plugin.settings:patch_reading_state('46',{pending_upload_position=unproved}))
+        local _,unavailable=pending_item('46')
+        expect(unavailable.position.chapter_uid=='98' and not unavailable.position.resume_stamp,
+            'an estimated chapter mismatch enabled exact resume without a viewport proof')
+        expect(plugin.settings:patch_reading_state('46',{pending_upload_position=proved}))
+        report.unproved_estimated_position_rejected=true
+        verify_paused_resume('46','17','standard','resumed_exact_txt_from_paused_full_download')
+        verify_paused_resume('CB_pausedTxt','18','selected','resumed_exact_txt_from_paused_selected_download')
         local saved=state()
         expect(saved.posts==before.posts+1 and saved.forbidden==0)
         report.outage_request_retained_and_confirmed=true

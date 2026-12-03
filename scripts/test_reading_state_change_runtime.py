@@ -63,6 +63,9 @@ def main():
                                                stage.get('resumed_pending_position_in_single_epub') is True and
                                                stage.get('resumed_pending_position_from_paused_full_download') is True and
                                                stage.get('resumed_pending_position_from_paused_selected_download') is True and
+                                               stage.get('resumed_exact_txt_from_paused_full_download') is True and
+                                               stage.get('resumed_exact_txt_from_paused_selected_download') is True and
+                                               stage.get('unproved_estimated_position_rejected') is True and
                                                stage.get('stale_pending_epub_rejected') is True and
                                                stage.get('resumed_native_offline_reminder') is True and
                                                stage.get('resumed_equivalent_native_offline_reminder') is True and
