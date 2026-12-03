@@ -308,13 +308,14 @@ end
 local function open(host,job,result,book)
     local earlier=job.snapshot.previous_version
     local standalone=not result.native and not result.combined
-    if type(result.target_path)~='string' or result.target_path==''
-        or result.combined and not combined_claimed(book,result.target_path)
-        or earlier and (not standalone
-            or Claims.earlier_single(book,result.target_path,job.snapshot.version)~=result.target_uid)
-        or not earlier and standalone
-            and not ReadAccess.is_cached_chapter(book.cached_chapters,result.target_uid,result.target_path)
-        or not result.target_stamp or Open.stamp(result.target_path)~=result.target_stamp then
+    local path=result.target_path
+    local function target_current(saved)
+        return type(path)=='string' and path~='' and result.target_stamp and Open.stamp(path)==result.target_stamp
+            and (not result.combined or combined_claimed(saved,path))
+            and (not earlier or standalone and Claims.earlier_single(saved,path,job.snapshot.version)==result.target_uid)
+            and (earlier or not standalone or ReadAccess.is_cached_chapter(saved.cached_chapters,result.target_uid,path))
+    end
+    if not target_current(book) then
         fail(host,job);return
     end
     if job.combined and not job.combined.opf_hash then
@@ -335,14 +336,26 @@ local function open(host,job,result,book)
         and (job.book_version and job.book_version>0 or result.import_return_archives)
         and (job.native or job.book_version>=Identity.version(book.bookVersion)) and Open.active_file_stamp(host,job.path)
     local previous=(job.direction=='new' or remember) and (Return.read(host,job.book_id) or false)
-    local sync=host.progress_sync
-    if sync and not job.native then
-        if not earlier and not (job.source_combined and job.source_combined.partial) then
-            sync:checkpoint_local('chapter_link_departure')
-        end
-        sync:begin_file_resume_departure()
-    end
+    local settings,library,sync=host.settings,host.library_db,host.progress_sync
+    local epoch=host.discovery_epoch or 0
     dismiss(host,job);job.dispatched=true
+    local function dispatch_guard(closed)
+        if host.settings~=settings or host.library_db~=library or host.progress_sync~=sync
+            or (host.discovery_epoch or 0)~=epoch+(closed and 1 or 0)
+            or closed and (host.shelf_view or host._book_detail_view) then
+            cancel_if_current(host,job);return false
+        end
+        local saved=current_book(host,job,true)
+        if not saved then return false end
+        if not target_current(saved) then fail(host,job);return false end
+        if closed and sync and not job.native then
+            if not earlier and not (job.source_combined and job.source_combined.partial) then
+                sync:checkpoint_local('chapter_link_departure')
+            end
+            sync:begin_file_resume_departure()
+        end
+        return true
+    end
     local used=false
     local function handoff(reader)
         if used then return false end
@@ -420,9 +433,9 @@ local function open(host,job,result,book)
         return applied
     end
     if result.native then
-        handoff=require('weread.ui.native_home_resume').for_verified_open(result.target_path,result.native,job.auth,handoff)
+        handoff=require('weread.ui.native_home_resume').for_verified_open(path,result.native,job.auth,handoff,result.target_stamp)
     end
-    host:openFile(result.target_path,handoff)
+    host:openFile(path,handoff,nil,nil,{dispatch_guard=dispatch_guard})
 end
 local function work(host,job,task,callback)
     if not (live(job) and same_view(host,job)) then cancel_if_current(host,job);return false end

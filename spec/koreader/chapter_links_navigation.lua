@@ -245,6 +245,7 @@ local cache_file=assert(Content.catalog_cache_path(settings,book))
 assert(Library:new(settings):putChapters(book.bookId,long))
 assert(os.rename(cache_file,cache_file..'.short'))
 local heartbeat,replaced,forbid_catalog,replaced_file
+local check_late_archive
 local cold_open=true
 local progress_reads,shared_index,packed_index=0
 function Catalog.read(...)
@@ -382,6 +383,31 @@ end,function()
     assert(os.rename(target_path..'.verified',target_path))
     while UIManager:getTopmostVisibleWidget() and UIManager:getTopmostVisibleWidget()~=reader do UIManager:close(UIManager:getTopmostVisibleWidget()) end
     receipts.offline_archive_replacement_cancelled=true
+    local host=reader.weread
+    local close=host.closeWeReadUI
+    local navigation=host.progress_sync.navigation_generation
+    local history=#reader.link.location_stack
+    function host:closeWeReadUI()
+        self.closeWeReadUI=close
+        close(self)
+        assert(os.rename(target_path,target_path..'.verified'))
+        restore(target_path,saved_target)
+        receipts.offline_late_archive_replaced=true
+    end
+    tap(1)
+    check_late_archive=function()
+        assert(receipts.offline_late_archive_replaced and ReaderUI.instance==reader and reader.document.file==path
+            and reader.rolling.xpointer==origin and #reader.link.location_stack==history
+            and host.progress_sync.navigation_generation==navigation,
+            'chapter link dispatched an unverified target or touched history or sync during refusal')
+        assert(os.rename(target_path..'.verified',target_path))
+    end
+end,function()
+    if reader.weread._chapter_link_job then return false end
+    check_late_archive()
+    check_late_archive=nil
+    receipts.offline_late_archive_replacement_cancelled=true
+    while UIManager:getTopmostVisibleWidget() and UIManager:getTopmostVisibleWidget()~=reader do UIManager:close(UIManager:getTopmostVisibleWidget()) end
     tap(1)
 end,function()
     if not arrived(target_path) then return false end
@@ -782,6 +808,24 @@ end,function()
         'replaced native copy consumed the Forward history or opened a file')
     receipts.changed_native_forward_keeps_history=true
     restore(native_path,native_bytes)
+    while UIManager:getTopmostVisibleWidget() and UIManager:getTopmostVisibleWidget()~=reader do UIManager:close(UIManager:getTopmostVisibleWidget()) end
+    local host=reader.weread
+    local close=host.closeWeReadUI
+    function host:closeWeReadUI()
+        self.closeWeReadUI=close
+        close(self)
+        assert(os.rename(native_path,native_path..'.verified'))
+        restore(native_path,native_bytes)
+        receipts.native_late_archive_replaced=true
+    end
+    assert(reader.link:onGoForwardLink())
+end,function()
+    if reader.weread._chapter_link_job then return false end
+    assert(receipts.native_late_archive_replaced and ReaderUI.instance==reader and reader.document.file==path
+        and reader.rolling.xpointer==origin and #reader.link.forward_location_stack==history_count,
+        'same-byte replacement at reader dispatch consumed native Forward history or opened a file')
+    assert(os.rename(native_path..'.verified',native_path))
+    receipts.native_late_archive_replacement_cancelled=true
     while UIManager:getTopmostVisibleWidget() and UIManager:getTopmostVisibleWidget()~=reader do UIManager:close(UIManager:getTopmostVisibleWidget()) end
     assert(reader.link:onGoForwardLink())
 end,function()
