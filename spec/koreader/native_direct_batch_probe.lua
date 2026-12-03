@@ -708,13 +708,28 @@ if input.mode=='offline' or input.mode=='offline_locked' or input.mode=='offline
         assert(catalog_reads==2,'range lookup read unrelated catalog records')
         assert(subset and #subset==2 and subset[1].key==rows[1].key and subset[2].key==rows[3].key
             and subset[2].catalog_sha256==rows[3].catalog_sha256,'range lookup returned the wrong copies or order')
-        local entry_path=source_dir..'/entry.txt'
-        local original=assert(io.open(entry_path,'rb'));local bytes=assert(original:read('*a'));assert(original:close())
-        local corrupt=assert(io.open(entry_path,'wb'));assert(corrupt:write((bytes:gsub('title=','title=Changed ',1))))
-        assert(corrupt:close())
-        local checked=cache.list(settings,scope.vid,'42',current,{['37']=true,['39']=true})
-        original=assert(io.open(entry_path,'wb'));assert(original:write(bytes));assert(original:close())
-        assert(checked and #checked==1 and checked[1].key==rows[3].key,'range lookup accepted a changed entry')
+        local function read(path)
+            local handle=assert(io.open(path,'rb'));local bytes=assert(handle:read('*a'));assert(handle:close())
+            return bytes
+        end
+        local function write(path,bytes)
+            local handle=assert(io.open(path,'wb'));assert(handle:write(bytes));assert(handle:close())
+        end
+        local entry_path,recovery_path=source_dir..'/entry.txt',source_dir..'/'..cache.RECOVERY
+        local bytes,recovery=read(entry_path),read(recovery_path)
+        local corrupt=bytes:gsub('title=','title=Changed ',1)
+        local chapter_set={['37']=true,['39']=true}
+        write(entry_path,corrupt);write(recovery_path,'damaged recovery fixture')
+        local checked=cache.list(settings,scope.vid,'42',current,chapter_set)
+        assert(checked and #checked==1 and checked[1].key==rows[3].key and read(entry_path)==corrupt,
+            'range lookup accepted or rewrote a changed entry without recovery proof')
+        write(recovery_path,recovery)
+        local recovered=cache.list(settings,scope.vid,'42',current,chapter_set)
+        local backup=source_dir..'/entry-corrupt-1.txt'
+        assert(recovered and #recovered==2 and recovered[1].key==rows[1].key and recovered[2].key==rows[3].key
+            and read(entry_path)==bytes and read(backup)==corrupt,
+            'range lookup did not restore the original entry from verified recovery proof')
+        assert(os.remove(backup))
         assert(#assert(cache.list(settings,scope.vid,'42',current,{}))==0,'empty selection returned cached chapters')
         assert(#assert(cache.list(settings,scope.vid,'42',current,'99'))==0,'missing chapter found a copy')
         assert(cache.list(settings,scope.vid,'42',current,'../38')==nil,'invalid chapter selector was accepted')
