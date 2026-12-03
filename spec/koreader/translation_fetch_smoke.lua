@@ -247,6 +247,7 @@ if offline_process then
         for key,value in pairs(registered) do fixture[key]=value end
         fixture.path=copy:match('^.+/')..name..'.epub'
         fixture.title=title
+        fixture.archive_sha256=nil
         if contents then
             local file=assert(io.open(fixture.path,'wb'));assert(file:write(contents));assert(file:close())
         end
@@ -417,6 +418,100 @@ if offline_process then
     assert(doc:getCurrentPage()==copy_page and reader.annotation.annotations[1].page==copy_bookmark,
         'reopening a verified replacement lost its own saved position or bookmark')
     assert(os.remove(held_copy) and calls==0,'translation replacement requested HTTP or was not cleaned up')
+    reader:onClose(false)
+    file_manager:showFiles(home)
+    shelf=assert(file_manager.instance.weread)
+    shelf.isNetworkLinkAvailable=function() return false end
+    local fs=require('libs/libkoreader-lfs')
+    local Doc=require('docsettings')
+    local old_sidecar=assert(Doc:findSidecarFile(copy))
+    local old_record=bytes(old_sidecar)
+    local folder=home..'/relocated-translations'
+    assert(fs.mkdir(folder))
+    local foreign,wrong,collision=folder..'/Moved.epub',folder..'/Changed.epub',folder..'/Existing.epub'
+    local function write(file,contents)
+        local output=assert(io.open(file,'wb'));assert(output:write(contents));assert(output:close())
+    end
+    assert(os.rename(copy,foreign))
+    write(wrong,archive:sub(1,-2)..string.char((archive:byte(-1)+1)%256))
+    write(collision,archive)
+    local collision_pref=Doc:open(collision)
+    collision_pref:saveSetting('last_xpointer','unrelated-position')
+    assert(collision_pref:flush())
+    local collision_sidecar=assert(Doc:findSidecarFile(collision))
+    local collision_record=bytes(collision_sidecar)
+    local foreign_sidecar=Doc:getSidecarDir(foreign,'doc')
+    assert(fs.mkdir(foreign_sidecar))
+    write(foreign_sidecar..'/'..Doc.getSidecarFilename(foreign),old_record)
+    -- The original book can be absent even while the moved copy opens.
+    assert(os.rename(path,moved))
+    chooser,view=saved_translations(shelf)
+    local function recover()
+        search(filename..' 900001')
+        pump(function() return not shelf._cached_chapter_open end)
+        assert(#chooser.item_table==1 and chooser.item_table[1].recover)
+        choose(1)
+        local details=assert(chooser._shelf_popup)
+        assert(details.text==copy..'\n\n'..tr('If you moved this copy, choose its new location.'))
+        details.buttons_table[1][1].callback()
+        local picker=assert(chooser._shelf_popup)
+        picker:changeToPath(folder)
+        return picker
+    end
+    local function pick(picker,target)
+        for _,row in ipairs(picker.item_table) do
+            if row.path==target then
+                picker:onMenuHold(row)
+                assert(picker.button_dialog).buttons[1][2].callback()
+                return
+            end
+        end
+        error('translated EPUB chooser did not list the requested fixture')
+    end
+    local picker=recover()
+    UIManager:forceRePaint();Device.screen:shot(evidence..'/translation-fetch-moved-chooser.png')
+    local stale_recovery=picker.onConfirm
+    UIManager:close(picker);stale_recovery(foreign)
+    pump(function() return not shelf._cached_chapter_open end)
+    assert(popup.current(view,chooser),'a closed chooser moved the existing registration')
+    for _,candidate in ipairs({wrong,collision}) do
+        picker=recover();pick(picker,candidate)
+        pump(function()
+            local info=UIManager:getTopmostVisibleWidget()
+            return info and info.text==tr('The selected file could not be verified as the moved translated copy.')
+        end,8)
+        UIManager:close(UIManager:getTopmostVisibleWidget())
+        assert(popup.current(view,chooser),'a refused archive closed the saved list')
+    end
+    local moved_copy_still_registered
+    assert(store.visit(shelf.library_db,account,nil,copy,function(row) moved_copy_still_registered=row end))
+    assert(moved_copy_still_registered and moved_copy_still_registered.archive_sha256
+        and bytes(collision_sidecar)==collision_record,'a refused relocation changed a registration or unrelated metadata')
+    picker=recover();pick(picker,foreign)
+    pump(function() return Reader.instance and Reader.instance.document.file==foreign end,8)
+    adopt(Reader.instance)
+    assert(plugin._translation_mode=='bilingual' and not plugin:detectWeReadBook() and doc:getCurrentPage()==copy_page
+        and reader.annotation.annotations[1].page==copy_bookmark,'verified move lost its independent page or bookmark')
+    local reading_language
+    for _,item in ipairs(plugin:getMainMenuItems()) do
+        if item.text==tr('Reading language') then reading_language=item end
+    end
+    assert(reading_language,'relocated copy has no reading language entry in the plugin menu')
+    local moved_registration
+    assert(store.visit(plugin.library_db,account,nil,foreign,function(row) moved_registration=row end))
+    assert(store.visit(plugin.library_db,account,nil,copy,function() error('old registration survived the move') end))
+    assert(moved_registration and moved_registration.row==moved_copy_still_registered.row and moved_registration.relocated
+        and bytes(old_sidecar)==old_record,'the move duplicated a row or rewrote the former sidecar')
+    back()
+    assert(reader.document.file==foreign and doc:getCurrentPage()==copy_page and calls==0,
+        'relocated copy could not retain its page while source was absent')
+    clean()
+    assert(os.rename(moved,path))
+    previous=reader;back()
+    pump(function() return Reader.instance and Reader.instance~=previous and Reader.instance.document.file==path end,8)
+    adopt(Reader.instance)
+    assert(reader.annotation.annotations[1].page==bookmark and bytes(path)==original and calls==0,
+        'returning from a relocated copy changed the original or used the network')
     local out=assert(io.open(evidence..'/translation-fetch-offline.json','w'));out:write(require('json').encode{result='PASS',new_process=true,
         original_bookmark_preserved=true,translated_copy_opened=true,bilingual_mode_retained=true,network_requests=0,
         return_from_copy=true,missing_or_changed_original_preserved_page=true,foreign_account_excluded=true,
@@ -424,7 +519,7 @@ if offline_process then
         unavailable_translation_status=true,unavailable_translation_details=true,restored_copy_rechecked=true,
         hidden_and_inflight_selection_cancelled=true,
         local_handoffs=true,original_pending_position_preserved=true,close_upload_attempts=attempts,busy_sync_preserved=true,
-        active_copy_reader_preserved=true,replacement_reopened=true});out:close()
+        active_copy_reader_preserved=true,replacement_reopened=true,moved_copy_relinked=true});out:close()
     reader:onClose(false);print('PASS: new-process offline translation return, same-reader reuse, replacement, bookmark, and account guard');return
 end
 open(path)
@@ -452,7 +547,8 @@ local registered
 assert(require('weread.lib.translation_saved_copies').visit(plugin.library_db,plugin.library_db:accountKey(),nil,copy,function(entry)
     registered=entry
 end))
-assert(registered and registered.file_id==record.file_id and registered.source==path,
+assert(registered and registered.file_id==record.file_id and registered.source==path
+    and registered.archive_sha256==require('weread.lib.crypto').sha256_hex(bytes(copy)),
     'successful publication did not register the copy before opening')
 assert(copy~=path and bytes(path)==original and reader.annotation.annotations[1].page==bookmark,'download changed original file/bookmark')
 assert(plugin.settings:get_book('900001').cached_chapters['1']==path,'download replaced normal cached chapter')

@@ -20,21 +20,31 @@ local function equal(a,b)
     return a and b and a.size==b.size and a.mtime==b.mtime and a.ino==b.ino and a.dev==b.dev
 end
 local function document(host) return host.ui and host.ui.document end
+local function book_id(host)
+    local id=host:detectWeReadBook()
+    if id then return tostring(id) end
+    if not (host.ui and host.ui.doc_settings and host.ui.doc_settings:readSetting('weread_translation_original')) then return end
+    -- This path is also used before the reader engine has loaded the EPUB.
+    local copy=require('weread.ui.translation_fetch').original_link(host)
+    if copy then return copy.book_id,copy.copy_file_id end
+end
 local function scope(host)
-    local doc=document(host);local id=host:detectWeReadBook()
+    local doc=document(host);local id,copy_id=book_id(host)
     if not doc or not id or tostring(id):sub(1,7)=='MP_WXS_' or type(doc.file)~='string' or not doc.file:lower():match('%.epub$') then return nil end
     local attributes=stat(doc.file)
     if not attributes then return nil end
-    return {document=doc,file=doc.file,book_id=tostring(id),account=account(host),session=host._reader_session_gen,stat=attributes}
+    return {document=doc,file=doc.file,book_id=id,copy_id=copy_id,account=account(host),session=host._reader_session_gen,stat=attributes}
 end
 local function current(host,owner)
-    return owner and document(host)==owner.document and owner.document.file==owner.file
-        and tostring(host:detectWeReadBook() or '')==owner.book_id and account(host)==owner.account
+    if not owner then return false end
+    local id,copy_id=book_id(host)
+    return document(host)==owner.document and owner.document.file==owner.file
+        and id==owner.book_id and copy_id==owner.copy_id and account(host)==owner.account
         and host._reader_session_gen==owner.session and equal(stat(owner.file),owner.stat)
 end
-local function preference(host)
+local function preference(host,id)
     local value=host.ui.doc_settings and host.ui.doc_settings:readSetting('weread_translation')
-    if type(value)~='table' or value.schema~=1 or value.book_id~=tostring(host:detectWeReadBook() or '') then return 'original',100 end
+    if type(value)~='table' or value.schema~=1 or value.book_id~=id then return 'original',100 end
     return Model.normalize_mode(value.mode),Model.normalize_font_scale(value.scale)
 end
 local function close_menu(host)
@@ -76,7 +86,7 @@ local function transfer_current(host,value)
     local age=os.time()-value.started
     return pending==value and host~=value.host and age>=0 and age<=120 and document(host)
         and document(host).file==value.owner.file and account(host)==value.owner.account
-        and tostring(host:detectWeReadBook() or '')==value.owner.book_id
+        and book_id(host)==value.owner.book_id
         and value.host._reader_session_gen==value.owner.session+1 and equal(stat(value.owner.file),value.owner.stat)
 end
 function M.restore(host)
@@ -89,17 +99,19 @@ function M.restore(host)
         and (not opened or opened.document~=owner.document) then
         host._translation_opened_copy=owner
     end
-    local mode,scale=preference(host)
+    local mode,scale=preference(host,owner.book_id)
     local profile
     if pending and transfer_current(host,pending) and pending.mode==mode and pending.scale==scale then
         profile=pending.profile;pending.claimed=host;host._translation_incoming=pending
     elseif mode~='original' then profile=Archive.inspect(owner.file,owner.book_id) end
+    if owner.copy_id and profile and profile.file_id~=owner.copy_id then profile=nil end
     if not attach(host,profile,mode,scale) then return end
     if mode~='original' and host._translation_mode=='original' then host._translation_restore_error=true end
     host.ui.document:setStyleSheet(host.ui.typeset.css,host.ui.styletweak:getCssText())
 end
 local function bound(host,profile)
-    if type(profile)~='table' or profile.schema~=1 or profile.book_id~=tostring(host:detectWeReadBook() or '')
+    local id,copy_id=book_id(host)
+    if type(profile)~='table' or profile.schema~=1 or profile.book_id~=id or copy_id and profile.file_id~=copy_id
         or type(profile.chapters)~='table' or #profile.chapters<1 or #profile.chapters>Archive.MAX_SPINE
         or type(profile.opf_path)~='string' or type(profile.opf_sha256)~='string'
         or type(profile.blocks)~='number' or profile.blocks<0 or profile.blocks>2000000 or profile.blocks%1~=0
@@ -274,22 +286,24 @@ local function show_choices(host,profile,owner)
         if host._translation_menu~=menu or not current(host,owner) then return end
         host:showInfo(_('Only verified pairs hide their original text. Unpaired paragraphs, illustrations and links remain visible.'))
     end}
-    items[#items+1]={text=_('Request official translation for this chapter (experimental)'),callback=function()
-        if host._translation_menu~=menu or not current(host,owner) then return end
-        require('weread.ui.translation_generation').start(host)
-    end}
-    items[#items+1]={text=_('Download existing translation'),callback=function()
-        if host._translation_menu~=menu or not current(host,owner) then return end
-        require('weread.ui.translation_fetch').start(host)
-    end}
-    items[#items+1]={text=_('Download existing translations for next chapters'),callback=function()
-        if host._translation_menu~=menu or not current(host,owner) then return end
-        require('weread.ui.translation_fetch').start(host,'range')
-    end}
-    items[#items+1]={text=_('Download existing translations for full book'),callback=function()
-        if host._translation_menu~=menu or not current(host,owner) then return end
-        require('weread.ui.translation_fetch').start(host,true)
-    end}
+    if not owner.copy_id then
+        items[#items+1]={text=_('Request official translation for this chapter (experimental)'),callback=function()
+            if host._translation_menu~=menu or not current(host,owner) then return end
+            require('weread.ui.translation_generation').start(host)
+        end}
+        items[#items+1]={text=_('Download existing translation'),callback=function()
+            if host._translation_menu~=menu or not current(host,owner) then return end
+            require('weread.ui.translation_fetch').start(host)
+        end}
+        items[#items+1]={text=_('Download existing translations for next chapters'),callback=function()
+            if host._translation_menu~=menu or not current(host,owner) then return end
+            require('weread.ui.translation_fetch').start(host,'range')
+        end}
+        items[#items+1]={text=_('Download existing translations for full book'),callback=function()
+            if host._translation_menu~=menu or not current(host,owner) then return end
+            require('weread.ui.translation_fetch').start(host,true)
+        end}
+    end
     local fetch=package.loaded['weread.ui.translation_fetch']
     if not fetch then local ok,value=pcall(require,'weread.ui.translation_fetch');if ok then fetch=value end end
     local original=fetch and fetch.original_entry(host)

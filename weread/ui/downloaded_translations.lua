@@ -10,9 +10,24 @@ local Query=require('weread.lib.search_query')
 local Search=require('weread.lib.shelf_search')
 local Text=require('weread.lib.utf8_text')
 local Util=require('weread.lib.plugin_util')
+local UI=require('ui/uimanager')
 local _,T=Util.tr,Util.T
 local M={}
 local PAGE_SIZE=60
+
+local function fs() return require('libs/libkoreader-lfs') end
+local function missing(path)
+    local info,_,code=fs().symlinkattributes(path)
+    return info==nil and code==2
+end
+
+function M.fingerprint(path,bytes)
+    local info=fs().symlinkattributes(path)
+    if not info or info.mode~='file' or info.size~=bytes or bytes<1 or bytes>Store.MAX_COPY_BYTES then return end
+    local stamp=Open.stamp(path)
+    local digest=require('weread.lib.personal_upload').fingerprint({path=path,size=bytes,identity=info},function() return true end)
+    if stamp and digest and Open.stamp(path)==stamp then return digest,stamp end
+end
 
 function M.remember(host,o,path,result,source_hash)
     if not source_hash then
@@ -20,22 +35,31 @@ function M.remember(host,o,path,result,source_hash)
         if not separated then return false end
         source_hash=hash
     end
+    local digest=result.archive_stamp and result.archive_stamp==Open.stamp(path) and result.archive_sha256 or nil
     return Store.record(host.library_db,o.account,{path=path,source=o.file,book_id=o.book_id,
         chapter_uid=o.source.chapter_uid,source_file_id=o.source.identity.file_id,file_id=result.file_id,
-        bytes=result.bytes,source_hash=source_hash,title=host.ui.doc_props and host.ui.doc_props.title or ''})
+        bytes=result.bytes,source_hash=source_hash,archive_sha256=digest,
+        title=host.ui.doc_props and host.ui.doc_props.title or ''})
 end
 
-local function verify(value,deep)
-    local info=require('libs/libkoreader-lfs').symlinkattributes(value.path)
+local function verify(value,deep,account)
+    local info=fs().symlinkattributes(value.path)
     if not info or info.mode~='file' or info.size~=value.bytes then return end
     local stamp=Open.stamp(value.path)
     if not stamp then return end
+    local records
+    if deep and value.relocated then
+        local digest,fingerprint_stamp=M.fingerprint(value.path,value.bytes)
+        if digest~=value.archive_sha256 or fingerprint_stamp~=stamp then return end
+        records=Isolation.destination_records(value,account)
+        if not records then return end
+    end
     local chapters=Fetch.downloaded(value,deep)
     if not chapters or deep and not Isolation.check(value.source,value.path,nil,nil,nil,value.source_hash)
         or Open.stamp(value.path)~=stamp then return end
     return {path=value.path,stamp=stamp,row=value.row,file_id=value.file_id,source=value.source,
         source_file_id=value.source_file_id,book_id=value.book_id,chapter_uid=value.chapter_uid,
-        title=value.title,chapters=chapters}
+        title=value.title,chapters=chapters,source_hash=value.source_hash,relocated=value.relocated,records=records}
 end
 
 local function matches(value,terms,fold)
@@ -62,7 +86,8 @@ local function scan(host,account,before,query)
         local ok,copy=pcall(verify,value)
         if not ok or not copy then
             copy={row=value.row,title=value.title,unavailable=true,
-                path=Text.valid(value.path,4096,false) and value.path or nil}
+                path=Text.valid(value.path,4096,false) and value.path or nil,
+                recover=value.archive_sha256 and missing(value.path) and value or nil}
         end
         items[#items+1]=copy
     end) then
@@ -75,15 +100,40 @@ local function selection(host,account,selected)
     if Store.visit(host.library_db,account,nil,selected.path,function(value)
         if value.row==selected.row and value.file_id==selected.file_id and value.source_file_id==selected.source_file_id
             and value.source==selected.source and value.book_id==selected.book_id and value.chapter_uid==selected.chapter_uid then
-            local ok,copy=pcall(verify,value,true)
+            local ok,copy=pcall(verify,value,true,account)
             if ok and copy and copy.stamp==selected.stamp then found=copy end
         end
         return false
     end) then return found end
 end
 
+local function relocation(host,account,expected,path)
+    if not Isolation.epub_directory(path) or path==expected.path or path==expected.source
+        or not missing(expected.path) then return end
+    local registered,known
+    if not Store.visit(host.library_db,account,nil,expected.path,function(value) registered=value end)
+        or not Store.same(expected,registered)
+        or not Store.visit(host.library_db,account,nil,path,function() known=true end) or known then return end
+    local settings=host.settings
+    local id,_,evidence=settings:find_book_by_file(path)
+    local under_cache=type(settings.cache_dir)=='string' and settings.cache_dir:gsub('/+$','')..'/'
+    local cache_book=under_cache and path:sub(1,#under_cache)==under_cache and path:sub(#under_cache+1):match('^([^/]+)/')
+    if evidence=='ambiguous' or id and tostring(id)~=expected.book_id or cache_book and cache_book~=expected.book_id
+        or require('weread.lib.native_direct_path').contains(settings,path) or LocalExport.kind(settings,path) then return end
+    registered.path,registered.relocated=path,true
+    local ok,verified=pcall(verify,registered,true,account)
+    if ok then return verified end
+end
+
 local function unavailable(host)
     host:showInfo(_('The saved translated copy is unavailable or has changed.'))
+end
+
+local function destination_current(copy,account)
+    return type(copy.records)=='table' and fs().symlinkattributes(copy.path,'mode')=='file'
+        and Open.stamp(copy.path)==copy.stamp
+        and Isolation.destination_records(copy,account,copy.records)
+        and Isolation.check(copy.source,copy.path,nil,nil,nil,copy.source_hash)
 end
 
 local function open_verified(host,account,scope,copy,context_current)
@@ -97,6 +147,7 @@ local function open_verified(host,account,scope,copy,context_current)
         host:closeWeReadUI()
         return
     end
+    if copy.relocated and not destination_current(copy,account) then unavailable(host);return end
     local pref=require('docsettings'):open(copy.path)
     local changed=false
     if not pref:has('weread_translation') then
@@ -109,13 +160,14 @@ local function open_verified(host,account,scope,copy,context_current)
         changed=true
     end
     if changed then
-        local saved,where=pcall(pref.flush,pref)
+        local saved,where=pcall(pref.flush,pref,nil,copy.relocated or nil)
         if not saved or not where then unavailable(host);return end
     end
     if not context_current() or Open.stamp(copy.path)~=copy.stamp then
         unavailable(host);return
     end
-    LocalExport.open(host,copy.path,function(reader)
+    local launch=copy.relocated and LocalExport.open_resume or LocalExport.open
+    launch(host,copy.path,function(reader)
         local next_host=reader and reader.weread
         local doc=reader and reader.document
         if not next_host or not doc or doc.file~=copy.path or next_host.library_db:accountKey()~=account
@@ -139,6 +191,7 @@ function M.open(host,view,current)
         return Open.start(host,owner,valid,task,done,{shelf_owner=view,message=_('Checking saved translation…')})
     end
     local menu,shown,load
+    local page_generation=0
     local browse={query='',cursors={},positions={}}
     local function ready()
         return active() and Popup.current(view,menu) and (not menu or not menu._shelf_popup)
@@ -148,10 +201,54 @@ function M.open(host,view,current)
     end
     local function page_scope()
         if not menu then return ready end
-        local page,items=menu.page,menu.item_table
+        local page,items,generation=menu.page,menu.item_table,page_generation
         return function()
-            return ready() and menu.page==page and menu.item_table==items
+            return ready() and menu.page==page and menu.item_table==items and page_generation==generation
         end
+    end
+    local function find_moved(previous)
+        local generation,items=page_generation,menu.item_table
+        local function same_page()
+            return active() and Popup.current(view,menu) and menu.item_table==items and page_generation==generation
+        end
+        local root=Isolation.epub_directory(previous.path)
+        if fs().attributes(root,'mode')~='directory' then
+            root=host.ui and host.ui.file_chooser and host.ui.file_chooser.path
+                or G_reader_settings and G_reader_settings:readSetting('home_dir') or '/'
+        end
+        local chooser,selected
+        chooser=require('ui/widget/pathchooser'):new{
+            path=root,select_directory=false,select_file=true,title=_('Choose the moved translated EPUB'),
+            file_filter=function(name) return type(name)=='string' and name:lower():match('%.epub$')~=nil end,
+            onConfirm=function(path)
+                if selected or not same_page() or not Popup.current(menu,chooser) then return end
+                selected=true
+                UI:nextTick(function()
+                    if not same_page() or not idle() then return end
+                    local live=page_scope()
+                    work(menu,live,function()
+                        return relocation(host,account,previous,path)
+                    end,function(found)
+                        local function safe_to_relink()
+                            local document=host.ui and host.ui.document
+                            return live() and (not document or document.file~=path) and missing(previous.path)
+                                and destination_current(found,account)
+                        end
+                        if type(found)~='table' or found.path~=path or not safe_to_relink() then
+                            host:showInfo(_('The selected file could not be verified as the moved translated copy.'));return
+                        end
+                        if not Store.relocate(host.library_db,account,previous,path,safe_to_relink) then
+                            unavailable(host);return
+                        end
+                        open_verified(host,account,scope,found,live)
+                        -- A busy reader can keep the selection menu open.
+                        -- Refresh it from the updated registration in that case.
+                        if live() then load(shown,shown.batch) end
+                    end)
+                end)
+            end,
+        }
+        return Popup.show(menu,chooser)
     end
     local function render(result,state,batch)
         local items={}
@@ -164,6 +261,7 @@ function M.open(host,view,current)
                 item.mandatory=_('Unavailable')
                 item.unavailable=true
                 item.saved_path=copy.path
+                item.recover=copy.recover
             else
                 item.mandatory=T(_('%1 chapters'),copy.chapters)
                 item.copy=copy
@@ -201,8 +299,20 @@ function M.open(host,view,current)
                 if item.batch then load(shown,item.batch);return end
                 if item.unavailable then
                     local guidance=_('Restore the translated EPUB at its saved location, or download its translation again from the original book.')
-                    local details=require('ui/widget/textviewer'):new{title=item.text,
-                        text=item.saved_path and item.saved_path..'\n\n'..guidance or guidance}
+                    local details,buttons
+                    if item.recover then
+                        guidance=_('If you moved this copy, choose its new location.')
+                        local selected=page_generation
+                        buttons={{{text=_('Find moved translated copy'),callback=function()
+                            if not active() or not Popup.current(view,menu) or not Popup.current(menu,details)
+                                or page_generation~=selected or menu.item_table[item.idx]~=item then return end
+                            Popup.close(menu)
+                            return find_moved(item.recover)
+                        end}}}
+                    end
+                    details=require('ui/widget/textviewer'):new{title=item.text,
+                        text=item.saved_path and item.saved_path..'\n\n'..guidance or guidance,
+                        add_default_buttons=buttons~=nil,buttons_table=buttons}
                     return Popup.show(menu,details)
                 end
                 local copy=item.copy
@@ -218,7 +328,10 @@ function M.open(host,view,current)
         if not menu then return end
         local goto_page=menu.onGotoPage
         menu.onGotoPage=function(widget,page,...)
-            if widget.page~=page then Open.cancel(host,widget) end
+            if widget.page~=page then
+                page_generation=page_generation+1
+                Open.cancel(host,widget);Popup.close(widget)
+            end
             return goto_page(widget,page,...)
         end
         local closed=menu.onCloseWidget

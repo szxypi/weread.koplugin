@@ -4,7 +4,58 @@ local M={}
 
 function M.epub_directory(path)
     if type(path)=='string' and #path<=4096 and path:sub(1,1)=='/' and path:lower():match('%.epub$')
-        and not path:find('[%z%c]') and not path:find('/%.%.?/') then return path:match('^(.+)/[^/]+$') end
+        and not path:find('[%z%c]') and not path:find('//',1,true)
+        and not path:find('/%.%.?/') then return path:match('^(.+)/[^/]+$') end
+end
+
+function M.matches_link(entry,copy,account)
+    return type(entry)=='table' and entry.schema==1 and entry.account==account and entry.book_id==copy.book_id
+        and entry.path==copy.source and entry.file_id==copy.source_file_id and entry.chapter_uid==copy.chapter_uid
+        and entry.copy_file_id==copy.file_id
+end
+
+-- KOReader can load and clean up several generations of sidecar records on
+-- open. Examine all candidates without invoking DocSettings:open or touching
+-- them; then let the UI recheck their identities before opening the moved book.
+function M.destination_records(copy,account,expected)
+    local ok,result=pcall(function()
+        local Doc=require('docsettings')
+        local Data=require('weread.lib.mp_record_data')
+        local fs=require('libs/libkoreader-lfs')
+        local path=copy.path
+        local filename=Doc.getSidecarFilename(path)
+        local history=Doc:getHistoryPath(path)
+        local candidates={history,history..'.old',path..'.kpdfview.lua'}
+        for _,mode in ipairs({'doc','dir','hash'}) do
+            local parent=Doc:getSidecarDir(path,mode)
+            local attrs,_,err=fs.symlinkattributes(parent)
+            assert(attrs and attrs.mode=='directory' or not attrs and err==2)
+            local primary=parent..'/'..filename
+            candidates[#candidates+1]=primary;candidates[#candidates+1]=primary..'.old'
+            if mode=='doc' then candidates[#candidates+1]=parent..'/'..path:match('[^/]+$')..'.lua' end
+        end
+        local function stamp(info)
+            return info and ('%.0f:%.0f:%.0f:%.0f:%.0f'):format(info.dev,info.ino,info.size,info.modification,info.change)
+        end
+        local records={}
+        for _,candidate in ipairs(candidates) do
+            local info,_,err=fs.symlinkattributes(candidate)
+            assert(info and info.mode=='file' and info.nlink==1 and info.size>0 and info.size<=Data.MAX_BYTES or not info and err==2)
+            local identity=stamp(info) or false
+            if expected then
+                if identity~=expected[candidate] then return end
+            elseif info and not records[candidate] then
+                local file=assert(io.open(candidate,'rb'))
+                local raw=file:read(Data.MAX_BYTES+1)
+                file:close()
+                assert(raw and #raw==info.size and stamp(fs.symlinkattributes(candidate))==identity)
+                assert(M.matches_link(Data.read(raw).weread_translation_original,copy,account))
+            end
+            records[candidate]=identity
+        end
+        return records
+    end)
+    return ok and result or nil
 end
 
 function M.check(source,target,settings,util,lfs,source_hash)

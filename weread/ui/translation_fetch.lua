@@ -177,18 +177,33 @@ end
 local function hash(value)
     return type(value)=='string' and #value==64 and value:match('^[a-f0-9]+$')~=nil
 end
-function M.original_entry(host)
+function M.original_link(host)
     local ui=host.ui
     local doc=ui and ui.document
     local copy_directory=doc and Isolation.epub_directory(doc.file)
     local entry=copy_directory and ui.doc_settings and ui.doc_settings:readSetting('weread_translation_original')
     local account=host.library_db and host.library_db:accountKey()
+    local route=entry and tostring(host:detectWeReadBook() or '')
+    local access=require('weread.lib.read_access')
     if type(entry)~='table' or entry.schema~=1 or not account or entry.account~=account
-        or entry.book_id~=tostring(host:detectWeReadBook() or '')
-        or not require('weread.lib.read_access').book_id(entry.chapter_uid)
-        or Isolation.epub_directory(entry.path)~=copy_directory or entry.path==doc.file
+        or type(entry.book_id)~='string' or access.book_id(entry.book_id)~=entry.book_id
+        or route~='' and route~=entry.book_id or not access.book_id(entry.chapter_uid)
+        or not Isolation.epub_directory(entry.path) or entry.path==doc.file
         or not hash(entry.file_id) or not hash(entry.copy_file_id) or entry.file_id==entry.copy_file_id then return end
-    if require('weread.lib.book_file_identity').read_document(doc,entry.book_id).file_id==entry.copy_file_id then return entry end
+    if route=='' or Isolation.epub_directory(entry.path)~=copy_directory then
+        local matched
+        if not require('weread.lib.translation_saved_copies').visit(host.library_db,account,nil,doc.file,function(copy)
+            matched=copy.relocated and Isolation.matches_link(entry,copy,account)
+        end) or not matched then return end
+    end
+    return entry
+end
+
+function M.original_entry(host)
+    local entry=M.original_link(host)
+    if entry and require('weread.lib.book_file_identity').read_document(host.ui.document,entry.book_id).file_id==entry.copy_file_id then
+        return entry
+    end
 end
 
 function M.open_original(host,profile,expected)
@@ -416,6 +431,9 @@ function M.start(host,full,resume)
                 or result=='translation_fetch/content_limit' or result=='translation_fetch/chapter_limit') then return {ok=false,reason='limit'} end
             error(result,0)
         end
+        if result.ok and output:owns() then
+            result.archive_sha256,result.archive_stamp=require('weread.ui.downloaded_translations').fingerprint(output.path,result.bytes)
+        end
         result.auth=capture();return result
     end
     local launch
@@ -511,6 +529,10 @@ function M.start(host,full,resume)
         o.auth=WorkerSettings.fingerprint(host.settings)
         local committed,published=pcall(publish,output,directory,title,result.bytes)
         if not committed or not published then fail_download();return end
+        if result.archive_stamp then
+            if Open.matches_opened_file(output.path,result.archive_stamp) then result.archive_stamp=Open.stamp(output.path)
+            else result.archive_sha256,result.archive_stamp=nil,nil end
+        end
         local cleanup_failed=false
         -- A changed catalog can require a fresh fetch after an explicit
         -- continue. Retire the original generation only after publication.

@@ -320,6 +320,11 @@ function M:getMainMenuItems()
                     self:showCurrentBookDetails()
                 end),
             }
+        elseif self._translation_opened_copy and require('weread.ui.translation_fetch').original_entry(self) then
+            reader_items[#reader_items + 1] = {
+                text = _("Reading language"),
+                callback = self:safeCallback(_("Reading language"), function() self:showReadingLanguage() end),
+            }
         end
         reader_items[#reader_items + 1] = {
             text = _("Show underlines, thoughts and bookmarks"),
