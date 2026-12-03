@@ -1099,9 +1099,9 @@ function M.open_search(settings,account,entry,current)
     return opened,text,recheck
 end
 
--- Resolve an open file back to a verified, account-bound chapter. The path is
--- only an index: the receipt and EPUB identity are checked independently.
-function M.identify(settings,account,path,current,with_snapshot,bind_rendered)
+-- Resolve an open file back to a verified, account-bound chapter. Only a
+-- caller holding the open reader's identity and file stamp can rebuild its index.
+function M.identify(settings,account,path,current,with_snapshot,bind_rendered,opening)
     local root=Path.root(settings)
     if not root or type(path)~='string' or path:sub(1,#root+1)~=root..'/'
         or type(account)~='string' or NativeProtocol.id(account)~=account
@@ -1119,6 +1119,23 @@ function M.identify(settings,account,path,current,with_snapshot,bind_rendered)
     local attr=mode(lfs,dir)
     if not attr or attr.mode~='directory' or mode(lfs,dir..'/'..RETIRING) then return nil end
     local snapshot=with_snapshot and open_snapshot(lfs,dir,path)
+    if with_snapshot and not snapshot and type(opening)=='table' and not mode(lfs,dir..'/entry.txt') then
+        local book_id=NativeProtocol.id(opening.book_id)
+        local stamp=file_stamp(mode(lfs,path))
+        -- Access-time updates may change ctime after the reader opens the file.
+        local opened=type(opening.stamp)=='string' and opening.stamp:match('^(.+):')
+        if not book_id or not hash(opening.file_id) or not stamp or not opened or stamp:match('^(.+):')~=opened
+            or book_hash~=Crypto.sha256_hex('native-direct-book\0'..book_id) then return nil end
+        local repair=recovery_context(settings,function()
+            return current()==true and file_stamp(mode(lfs,path))==stamp
+        end,function(candidate)
+            return candidate.book_version==opening.book_version and filename(book_id,candidate.chapter_uid)==file
+        end)
+        repair.file_id=opening.file_id
+        if repair_entry(lfs,book_dir,dir,key,copy,book_id,account,repair) then
+            snapshot=open_snapshot(lfs,dir,path)
+        end
+    end
     if with_snapshot and not snapshot then return nil end
     local entry=read_entry(lfs,dir,key,copy,nil,account)
     if not entry or book_hash~=Crypto.sha256_hex('native-direct-book\0'..entry.book_id)

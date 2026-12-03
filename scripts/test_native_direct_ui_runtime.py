@@ -50,11 +50,11 @@ def run(runtime, candidate=None, index_recovery_only=False):
                 entry=path.parent/'entry.txt'
                 inode=path.stat().st_ino
 
-                def cached(case):
+                def cached(case, selected_path=path):
                     requests = len(server.paths)
                     process = subprocess.run(
                         [str(runtime/'luajit'), str(REPO/'spec/koreader/native_direct_cached_ui_probe.lua'),
-                         str(REPO), case, str(path), '1' if missing else '0'],
+                         str(REPO), case, str(selected_path), '1' if missing else '0'],
                         env=env, cwd=runtime, text=True, capture_output=True, timeout=120)
                     if process.returncode:
                         raise AssertionError(process.stdout[-5000:] + process.stderr[-5000:])
@@ -141,6 +141,19 @@ def verify_index_recovery(path, cached):
     assert entry.read_bytes() == index
 
     entry.unlink()
+    cached('index-reader-replaced')
+    assert not entry.exists() and path.stat().st_ino == archive_inode
+    cached('index-reader')
+    assert entry.read_bytes() == index
+    # The direct open above must have recorded its chapter for Home to use in a fresh process.
+    cached('index-reader-home')
+    entry.unlink()
+    backup.unlink()
+    cached('index-reader-legacy')
+    assert entry.read_bytes() == index
+    backup.write_bytes(recovery)
+
+    entry.unlink()
     for file, original, damaged, case in (
         (backup, recovery, recovery + b'corrupt', 'missing-index-bad-recovery'),
         (receipt, original_receipt, original_receipt + b'corrupt', 'missing-index-bad-receipt'),
@@ -158,6 +171,7 @@ def verify_index_recovery(path, cached):
     foreign = account_dir.parent / hashlib.sha256(b'native-direct-account\0' + b'87654321').hexdigest()
     shutil.copytree(account_dir, foreign)
     cached('other-missing-index')
+    cached('index-reader-foreign', foreign / path.relative_to(account_dir))
     assert not (foreign / entry.relative_to(account_dir)).exists() and not entry.exists()
     shutil.rmtree(foreign)
 

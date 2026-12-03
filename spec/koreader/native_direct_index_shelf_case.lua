@@ -13,6 +13,8 @@ return function(home,path,test,vid)
     local shelf_settings=settings:get('shelf')
     local quick=test:match('^index%-quick%-')~=nil
     local seed=test=='index-home-seed'
+    local reopen=test=='index-reader-home'
+    local indexed=seed or reopen
     shelf_settings.tap_to_read=quick
     settings:set('shelf',shelf_settings)
     assert(settings:flush())
@@ -51,14 +53,14 @@ return function(home,path,test,vid)
     assert(host.library_db:putProfileState(Filters.KEY,Filters.normalize({})))
     local entry=path:match('^(.*)/[^/]+$')..'/entry.txt'
     local FS=require('libs/libkoreader-lfs')
-    assert((FS.attributes(entry,'mode')=='file')==seed,'fixture started with unexpected index state')
+    assert((FS.attributes(entry,'mode')=='file')==indexed,'fixture started with unexpected index state')
     host:showBookshelf(false)
     local shelf=assert(host.shelf_view)
     local function row(id)
         for _,book in ipairs(shelf.books) do if tostring(book.bookId or book.book_id)==id then return book end end
     end
     local tr=require('weread.lib.plugin_util').tr
-    assert(row('42') and row('43') and (FS.attributes(entry,'mode')=='file')==seed,
+    assert(row('42') and row('43') and (FS.attributes(entry,'mode')=='file')==indexed,
         'opening the general shelf should use cheap download markers')
     local Reader=require('apps/reader/readerui')
     local function open_picker()
@@ -71,7 +73,7 @@ return function(home,path,test,vid)
         assert(body:find('Native source integrated marker 1',1,true))
         return Reader.instance
     end
-    if test=='index-home' then
+    if test=='index-home' or reopen then
         local saved=assert(host.settings:get_book('42'))
         assert(require('weread.ui.native_home_resume').can_resume(host,saved,'42'))
         host:closeWeReadUI()
@@ -89,6 +91,68 @@ return function(home,path,test,vid)
             'Home did not reopen the exact E-Ink copy after recovering its index')
         assert(Reader.instance:getCurrentPage()==2,'Home did not restore the original EPUB page')
         assert(FS.attributes(entry,'mode')=='file')
+        return true
+    end
+    if test:match('^index%-reader') then
+        assert(host.settings:remember_catalog_book('42',{book_id='42',title='Saved E-Ink text'}))
+        assert(host.settings:flush())
+        if test=='index-reader' then
+            -- A prior Home receipt must not make the new archive-bound case pass.
+            assert(host.settings:patch_reading_state('42',{native_home_resume=false}))
+        end
+        if test=='index-reader-replaced' then
+            local Worker=require('weread.lib.memory_worker')
+            local start=Worker.start
+            local Home=require('weread.ui.native_home_resume')
+            local record=Home.record
+            Home.record=function(...)
+                Worker.start=function(self,task,done,...)
+                    Worker.start=start
+                    -- Exchange the inode after ReaderReady has captured the opened file.
+                    assert(os.rename(path,path..'.opened'))
+                    local source=assert(io.open(path..'.opened','rb'))
+                    local replacement=assert(io.open(path,'wb'))
+                    assert(replacement:write(source:read('*a')) and replacement:close() and source:close())
+                    return start(self,task,done,...)
+                end
+                return record(...)
+            end
+        end
+        host:closeWeReadUI()
+        Reader:showReader(path) -- No plugin picker, resume proof, or background download.
+        wait(function()
+            local reader=Reader.instance
+            return reader and reader.weread and not reader.postReaderReadyCallback and not reader.weread._native_home_resume
+        end)
+        local reader=assert(Reader.instance)
+        local active=reader.weread
+        local reconnect=active._native_direct_reconnect
+        if test=='index-reader-replaced' or test=='index-reader-foreign' then
+            assert(not (reconnect and reconnect.entry) and not FS.attributes(entry),'an unverified reader rebuilt a native index')
+            reader:onClose()
+            wait(function() return not Reader.instance end)
+            if test=='index-reader-replaced' then assert(os.remove(path) and os.rename(path..'.opened',path)) end
+            return true
+        end
+        assert(reconnect and reconnect.entry and reconnect.entry.book_id=='42' and FS.attributes(entry,'mode')=='file',
+            'opening the downloaded EPUB directly did not rebuild its native index')
+        assert(active:onShowWeReadQuickMenu())
+        local menu
+        wait(function()
+            local top=UI:getTopmostVisibleWidget()
+            if top and type(top.getButtonById)=='function' and top:getButtonById('close_book') then menu=top;return true end
+        end)
+        UI:close(menu)
+        reader.rolling:onGotoPage(2)
+        assert(reader:getCurrentPage()==2)
+        reader:onClose()
+        wait(function() return not Reader.instance end)
+        host.settings=Settings:new()
+        local saved=assert(host.settings:get_book('42'))
+        assert(require('weread.ui.native_home_resume').can_resume(host,saved,'42'),
+            'direct open did not record a native shortcut')
+        local recent=saved.native_home_resume
+        assert(recent.entry.file_id==reconnect.entry.file_id and recent.xpointer)
         return true
     end
     if quick then

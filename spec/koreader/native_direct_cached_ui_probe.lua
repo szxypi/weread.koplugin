@@ -7,7 +7,8 @@ G_reader_settings=require('luasettings'):wrap({});G_defaults=require('luadefault
 local Device=require('device');require('document/canvascontext'):init(Device)
 local UI=require('ui/uimanager');local socket=require('socket');local home=assert(os.getenv('KO_HOME'))
 local test=assert(arg[2]);local path=assert(arg[3])
-local scope={vid=(test=='other' or test=='other-missing-index') and '87654321' or '12345678',epoch=1}
+local foreign=test=='other' or test=='other-missing-index' or test=='index-reader-foreign'
+local scope={vid=foreign and '87654321' or '12345678',epoch=1}
 local settings={data_dir=home,cache_dir=home,get=function(_,_,default) return default end,
     get_auth_scope=function() return scope end,auth_scope_matches=function(_,value) return value==scope end}
 local Access=require('weread.lib.native_read_access')

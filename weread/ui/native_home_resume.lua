@@ -7,6 +7,7 @@ local Identity=require('weread.lib.book_file_identity')
 local Crypto=require('weread.lib.crypto')
 local Context=require('weread.lib.source_context')
 local Position=require('weread.lib.reader_position')
+local Open=require('weread.ui.cached_chapter_open')
 local _=require('weread.lib.plugin_util').tr
 local M={}
 
@@ -170,17 +171,27 @@ local function record(host,opened_at)
     local scope=host.settings:get_auth_scope()
     local owner=account(host,scope)
     if host._weread_suspended or not owner or not Path.contains(host.settings,path) then return false end
+    local opening
+    if host._weread_opened_epub then
+        local stamp=Open.active_file_stamp(host,path)
+        if not stamp then return false end
+        local ok,raw=pcall(document.getDocumentFileContent,document,Identity.PATH)
+        opening=ok and Identity.decode(raw)
+        if not opening or opening.chapter_count~=1 then return false end
+        opening.stamp=stamp
+    end
     M.cancel(host)
     local ctx={reader=reader,document=document,path=path,scope=scope,owner=owner,
         session=host._reader_session_gen or 0,at=opened_at,recording=true}
     host._native_home_resume=ctx
     local function current()
         return host._native_home_resume==ctx and same_reader(host,ctx)
+            and (not opening or Open.active_file_stamp(host,path)~=nil)
     end
     local w=worker(host)
     if not w then M.cancel(host);return false end
     local ok,started=pcall(w.start,w,function()
-        local entry,file,render_sha256=Cache.identify(host.settings,scope.vid,path,current,true,true)
+        local entry,file,render_sha256=Cache.identify(host.settings,scope.vid,path,current,true,true,opening)
         local pending,weights,reminder_digest
         if entry and host._native_direct_reconnect then
             pending=require('weread.lib.native_direct_pending').read(host.library_db,host.settings,scope,entry,current)
@@ -193,7 +204,9 @@ local function record(host,opened_at)
         if not current() then if host._native_home_resume==ctx then M.cancel(host) end;return end
         local entry=type(value)=='table' and value.entry
         if type(entry)~='table' or not Cache.valid_entry(entry,entry.book_id,scope.vid) then M.cancel(host);return end
-        if not matches_document(document,entry) then M.cancel(host);return end
+        if not matches_document(document,entry) or opening and not Cache.open_current(host.settings,scope.vid,entry,value.file) then
+            M.cancel(host);return
+        end
         local previous=host._native_home_verified_open
         local transfer=previous and same_reader(host,previous) and same_content(previous.entry,entry)
             and previous.entry.copy==entry.copy and previous.transfer or nil
