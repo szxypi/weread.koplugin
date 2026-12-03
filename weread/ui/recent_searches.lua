@@ -1,5 +1,6 @@
 -- Search terms are independent of the optional saved result batches.
 local History=require('weread.lib.recent_searches')
+local OfficialProfile=require('weread.lib.official_gateway_profile')
 local Popup=require('weread.ui.shelf_popup')
 local Query=require('weread.lib.search_query')
 local Scope=require('weread.ui.page_scope')
@@ -30,7 +31,7 @@ function M.open(host,input,position)
     local unfiltered=position and position.unfiltered
     local normalize=Search.cached_fold(History.LIMIT)
     local function current()
-        return not host._weread_suspended and scope() and host._discovery_menu==menu and Popup.current(owner,menu)
+        return not host._weread_suspended and scope() and OfficialProfile.account(host)==account and host._discovery_menu==menu and Popup.current(owner,menu)
     end
     local function visible(row)
         if not current() or type(row)~='table' or not row.index or row.select_enabled==false then return false end
@@ -67,7 +68,7 @@ function M.open(host,input,position)
                 local resume={index=row.index,term=entry,query=query,unfiltered=unfiltered}
                 Popup.close(owner)
                 require('weread.ui.bookstore_navigation').show(host,value,owner,nil,nil,function()
-                    if not host._weread_suspended and host.library_db:accountKey()==account then M.open(host,nil,resume) end
+                    if not host._weread_suspended and OfficialProfile.account(host)==account then M.open(host,nil,resume) end
                 end)
             end)
     end

@@ -1,4 +1,5 @@
 -- Browse account-local saved bookstore searches without a network request.
+local OfficialProfile=require('weread.lib.official_gateway_profile')
 local Cache=require('weread.lib.discovery_cache')
 local CacheUI=require('weread.ui.discovery_cache')
 local Navigation=require('weread.ui.bookstore_navigation')
@@ -96,7 +97,7 @@ local function show(host,owner,scope,items,position)
         if not ready() or rows[row.index]~=row then return end
         local entry=row.saved_entry
         local request={kind='search',keyword=entry.keyword,source_kind=entry.source_kind}
-        local account=host.library_db:accountKey()
+        local account=OfficialProfile.account(host)
         read(host,menu,current,'Opening saved search results…\nTap or press a key to cancel.',function()
             return {value=CacheUI.read(host,request,0)}
         end,function(result)
@@ -175,14 +176,14 @@ local function show(host,owner,scope,items,position)
                 confirmation=nil
                 UI:close(dialog)
                 if not current() or host.saved_searches_job then return end
-                local account=host.library_db:accountKey()
+                local account=OfficialProfile.account(host)
                 if not account then return end
                 local job={source=menu};host.saved_searches_job=job
-                local function live() return host.saved_searches_job==job and current() and account==host.library_db:accountKey() end
+                local function live() return host.saved_searches_job==job and current() and account==OfficialProfile.account(host) end
                 host:showBusy(_('Removing saved search…'),function() M.cancel(host) end);job.busy=host.busy_message
                 local started,running=pcall(host.saved_searches_worker.start,host.saved_searches_worker,function()
-                    if account~=host.library_db:accountKey() then return {status='changed'} end
-                    return {status=Cache:new(host.library_db,host.client):remove_search(entry.keyword,entry.generation,entry.source_kind)}
+                    if account~=OfficialProfile.account(host) then return {status='changed'} end
+                    return {status=Cache:new(OfficialProfile.library(host),host.client):remove_search(entry.keyword,entry.generation,entry.source_kind)}
                 end,function(result)
                     if not live() then if host.saved_searches_job==job then M.cancel(host) end;return end
                     M.cancel(host)
@@ -223,14 +224,14 @@ function M.open(host,input,position)
     if host._weread_suspended or not owner or owner._shelf_closed or input and not Popup.current(owner,input) then return false end
     M.cancel(host)
     local scope=Scope.capture(host,owner)
-    local account=host.library_db and host.library_db:accountKey()
+    local account=OfficialProfile.account(host)
     if not account then host:showInfo(_('No saved searches yet. Search online to save results.'));return false end
     local function current()
         return not host._weread_suspended and scope() and (not input or Popup.current(owner,input))
-            and account==host.library_db:accountKey()
+            and account==OfficialProfile.account(host)
     end
     return read(host,input,current,'Loading saved searches…',function()
-        local searches=Cache:new(host.library_db,host.client):search_entries()
+        local searches=Cache:new(OfficialProfile.library(host),host.client):search_entries()
         return {ok=type(searches)=='table',items=searches}
     end,function(value)
         local valid,items=pcall(function()
@@ -253,7 +254,7 @@ function M.open(host,input,position)
         end)
         if not valid then host:showInfo(_('Could not load saved searches.'));return end
         if #items==0 and input and host._discovery_menu==input then Popup.close(owner) end
-        show(host,owner,scope,items,position)
+        show(host,owner,function() return scope() and OfficialProfile.account(host)==account end,items,position)
     end)
 end
 return M

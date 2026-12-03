@@ -1,4 +1,5 @@
 -- Short, account-local search history. Search results remain in their own cache.
+local OfficialProfile=require('weread.lib.official_gateway_profile')
 local Query=require('weread.lib.search_query')
 local Protocol=require('weread.lib.protocol')
 local M={LIMIT=20,KEY='bookstore_recent_searches_v1'}
@@ -23,7 +24,7 @@ local function valid(value)
     return true
 end
 local function load(host)
-    local db=host.library_db
+    local db=OfficialProfile.library(host)
     local account=db and db.accountKey and db:accountKey()
     if not account then
         local value=host._guest_recent_searches
@@ -37,7 +38,7 @@ local function load(host)
     return value,nil,account
 end
 local function save(host,account,before,after)
-    local db=host.library_db
+    local db=OfficialProfile.library(host)
     if not account then
         if db and db.accountKey and db:accountKey() or host._guest_recent_searches~=before then return false end
         host._guest_recent_searches=after;return true
