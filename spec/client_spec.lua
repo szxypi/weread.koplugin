@@ -826,19 +826,21 @@ expect(client:get_binary('https://cdn.example/cover')=='legacy binary','unbounde
 
 local Policy = require("weread.lib.service_policy")
 local fixture_key = "wrk-xxxxxxxx-fixture"
+local legacy_credentials = { api_key = fixture_key, cookies = { wr_skey = "XXX-synthetic" } }
 local production = Client:new({
     get = function(_self, name)
-        expect(name == "api_key", "protected request accessed legacy credential storage")
-        return fixture_key
+        if legacy_credentials[name] then error("protected request accessed legacy credential storage") end
     end,
     merge_set_cookie = function() error("protected request persisted a server cookie") end,
 })
-local function blocked(options, request)
+local function blocked(client_to_test, options, request)
     local before, timeouts = #requests, #timeout_calls
-    local allowed, reason = pcall(request or production.request, production, options)
+    local allowed, reason = pcall(request or client_to_test.request, client_to_test, options)
     expect(not allowed and reason == Policy.BLOCKED and #requests == before and #timeout_calls == timeouts,
         "blocked request reached transport or changed its timeout")
 end
+expect(Policy.valid_api_key(fixture_key), "fixture must resemble an old, valid key")
+local body_with_documented_scope = '{"api_name":"/shelf/sync","skill_version":"test-skill"}'
 for _, url in ipairs({
     "https://open.weixin.qq.com/connect/qrconnect",
     "https://long.open.weixin.qq.com/connect/l/qrconnect",
@@ -848,83 +850,17 @@ for _, url in ipairs({
     "https://weread.qq.com/web/book/read",
     "https://weread.qq.com/web/shelf/sync",
     "https://cos.example.net/book",
-    Policy.GATEWAY_URL .. "?extra=1",
-    Policy.GATEWAY_URL .. "/",
-    "http://i.weread.qq.com/api/agent/gateway",
+    Policy.GATEWAY_URL,
 }) do
-    blocked({ url = url, method = "POST", body = "fixture",
-        headers = { Authorization = "Bearer " .. fixture_key, Cookie = "synthetic" } })
+    local options = { url = url, method = "POST", body = body_with_documented_scope,
+        headers = { Authorization = "Bearer " .. fixture_key, Cookie = "synthetic" } }
+    blocked(production, options)
+    blocked(production, options, production.request_follow)
 end
-expect(not Policy.allows_legacy({ mock_endpoint = "http://weread.qq.com:80" })
-    and not Policy.allows_legacy({ mock_endpoint = "http://127.0.0.1:8765/extra" }),
-    "noncanonical endpoint enabled legacy requests")
-
-local gateway_options = {
-    url = Policy.GATEWAY_URL, method = "POST", body = "fixture-json",
-    headers = { Authorization = "Bearer " .. fixture_key },
-}
-local decoded_payload
-production.json_decode = function() return decoded_payload end
-for _, payload in ipairs({
-    {},
-    { api_name = "/book/read", skill_version = "test-skill" },
-    { api_name = "/shelf/sync", skill_version = "outdated" },
-    { api_name = "/shelf/sync", skill_version = "test-skill", vid = "900000" },
-    { api_name = "/store/search", skill_version = "test-skill", context = fixture_key, keyword = "test", scope = 10 },
-    { api_name = "/book/readreviews", skill_version = "test-skill", bookId = "900001", chapterUid = 1,
-        reviews = { { range = "1:2", deviceId = "synthetic" } } },
-}) do
-    decoded_payload = payload
-    blocked(gateway_options)
+blocked(production, "/shelf/sync", production.gateway)
+for _, endpoint in ipairs({ "http://weread.qq.com:80", "http://127.0.0.1:8765/extra" }) do
+    local invalid_mock = Client:new({ mock_endpoint = endpoint })
+    blocked(invalid_mock, { url = Policy.GATEWAY_URL })
 end
-decoded_payload = { api_name = "/shelf/sync", skill_version = "test-skill" }
-production.json_encode = function(_self, payload)
-    expect(payload == decoded_payload, "gateway sent the unchecked input body")
-    return '{"api_name":"/shelf/sync","skill_version":"test-skill"}'
-end
-gateway_options.headers.Authorization = "Bearer wrk-xxxxxxxx-other"
-blocked(gateway_options)
-gateway_options.headers.Authorization = "Bearer " .. fixture_key
-local socket_http = require("socket.http")
-socket_http.PROXY = "http://proxy.example.test:8765"
-blocked(gateway_options)
-socket_http.PROXY = nil
-
-gateway_options.host = "destination.example.test"
-gateway_options.port = 4433
-gateway_options.scheme = "http"
-gateway_options.uri = "/different/path"
-gateway_options.proxy = "http://proxy.example.test:8765"
-gateway_options.redirect = true
-gateway_options.source = function() return "unchecked" end
-gateway_options.create = function() error("unsafe connection factory") end
-gateway_options.headers.Cookie = "fixture-cookie"
-gateway_options.headers.Host = "override.example.test"
-gateway_options.headers.Origin = "https://weread.qq.com"
-gateway_options.headers["User-Agent"] = "fixture-client"
-gateway_options.headers.deviceId = "fixture-device"
-responses[#responses + 1] = {
-    code = 307, headers = { location = Policy.GATEWAY_URL, ["set-cookie"] = "fixture-cookie=1" },
-}
-local before_gateway_redirect = #requests
-local _, protected_code = production:request_follow(gateway_options)
-local outgoing = requests[#requests]
-expect(protected_code == 307 and #requests == before_gateway_redirect + 1 and outgoing.redirect == false,
-    "protected redirect replayed a gateway request")
-expect(outgoing.url == Policy.GATEWAY_URL and outgoing.method == "POST" and outgoing.host == nil
-    and outgoing.uri == nil and outgoing.scheme == nil and outgoing.port == nil and outgoing.proxy == nil
-    and type(outgoing.create) == "function" and outgoing.create ~= gateway_options.create,
-    "untrusted URL or TLS components entered socket options")
-expect(outgoing.headers.Authorization == "Bearer " .. fixture_key and outgoing.headers.Cookie == nil
-    and outgoing.headers.Host == nil and outgoing.headers.Origin == nil and outgoing.headers.deviceId == nil
-    and outgoing.headers["User-Agent"] == "KOReader WeRead plugin"
-    and outgoing.headers["Content-Type"] == "application/json" and outgoing.source() ~= "unchecked",
-    "protected transport sent non-Gateway credentials, a device identity, or an unchecked body")
-logs = {}
-responses[#responses + 1] = { code = 401, body = "private-gateway-response " .. fixture_key }
-production:request(gateway_options)
-local protected_log = table.concat(logs, "\n")
-expect(not protected_log:find(fixture_key, 1, true) and not protected_log:find("private-gateway-response", 1, true),
-    "protected transport leaked sensitive values in its diagnostics")
 
 print(("client_spec: %d checks"):format(checks))

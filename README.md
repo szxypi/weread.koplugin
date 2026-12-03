@@ -6,9 +6,9 @@
 
 ## Kindle 账号保护
 
-当前开发版停用了微信扫码、Cookie 登录和墨水屏设备授权、续期。联网查询使用腾讯公开的微信读书 Skills 接口。已下载书籍和本机阅读记录可离线使用。云端正文下载、进度上报及书架和笔记写入暂停，待有适用于 Kindle 插件的正式接入方式后再恢复。旧版安装包含原登录路径，暂缓在 Kindle 上用真实账号扫码或续期。
+当前开发版仅从本机读取已下载书籍、缓存和阅读记录。插件已关闭微信读书的联网请求和密钥录入。独立的合成测试环境用于回归验证。历史发布包含原登录路径，请保持离线使用。
 
-腾讯公开接口覆盖书架、搜书、书籍信息、进度查询、阅读统计等读取操作。实体 Kindle 的账号行为仍待官方接入确认。 [腾讯微信读书 Skills 文档](https://github.com/Tencent/WeChatReading/blob/main/skills/SKILL.md)
+腾讯 2026 年 12 月 3 日生效的 API 协议要求使用官方 Skill 或官方认可的接入方式，并限制明文密钥存储。腾讯的墨水屏支持说明将 Kindle 列为网页访问。原生插件仍缺少已确认的设备授权、正文读取和进度写回渠道，公开发布暂缓。 [微信读书 API 协议](https://weread.qq.com/policy?type=api_agreement) · [腾讯微信读书墨水屏公告](https://www.sina.cn/news/detail/5343719888785157.html)
 
 ## 开发进展
 
@@ -50,17 +50,13 @@
 - 本机划线和附注可导出为 TXT、Markdown 或 JSON，已保存的云端划线、书签和想法也可导出。可按文件名查找已导出的笔记，也可离线搜索 TXT 和 Markdown 正文。从阅读器打开导出笔记后，可用「返回原阅读页」回到原书的文字位置。正常退出后重开同一份笔记，仍可核对并返回。详见[本机笔记导出](docs/local-notes-export.md)和[云端笔记导出](docs/cloud-notes-export.md)。
 - 书摘卡片：从阅读器选区或已保存的云端划线、想法预览不同模板，保存为本机 PNG，或通过同一局域网扫码取图；手机与真机验收仍在进行，见[说明](docs/excerpt-cards.md)。
 
-该阶段的可安装版本已发布到 GitHub Releases。部分功能已通过 KOReader 模拟环境及真实账号验证，实体 Kindle 仍待验收。各功能的实现和验证边界见[开发与验收清单](docs/development-roadmap.md)。
+历史安装包保存在 GitHub Releases。文中真实账号验证记录对应旧开发环境，实体 Kindle 仍待验收。各功能的实现和验证边界见[开发与验收清单](docs/development-roadmap.md)。
 
-## 安装
+## 开发安装
 
 建议使用 KOReader 2026.03 或更高版本。
 
-1. 前往 [GitHub Releases](https://github.com/szxypi/weread.koplugin/releases/latest)，下载 Assets 中的 `weread.koplugin-v*.zip`。
-2. 解压并备份已有插件，将新的 `weread.koplugin` 目录放入 `koreader/plugins/`。
-3. 完整重启 KOReader，进入“工具 → 微信读书 → 微信读书首页”。
-
-自行打包：
+打包离线开发版：
 
 ```sh
 git clone --branch feature/eink-home-shelf-store https://github.com/szxypi/weread.koplugin.git
@@ -68,13 +64,9 @@ cd weread.koplugin
 bash scripts/package_release.sh dist/weread.koplugin-eink-ui-dev.zip
 ```
 
-插件的在线更新检查本项目的正式 Release。测试尚未发布的开发分支改动时，可自行打包安装。
+解压 ZIP，备份原插件后将新的 `weread.koplugin` 目录放入 `koreader/plugins/`。重启 KOReader，从「工具 → 微信读书」打开插件。
 
 连续书架列表的墨水屏性能优化及模拟测试见[性能说明](docs/eink-performance.md)；实体 Kindle 测量仍待完成。
-
-## 官方 API Key
-
-在腾讯授权页面获取个人微信读书 Skills API Key，然后进入 KOReader 的「微信读书 → 微信读书授权 → 输入接口密钥」。无需在 Kindle 上扫码。可以从同一菜单移除设备保存的 Key。 [微信读书官方授权页面](https://weread.qq.com/r/weread-skills)
 
 ## 开发与反馈
 

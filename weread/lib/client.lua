@@ -259,12 +259,7 @@ local function perform_request(opts)
     local diagnostic_api = opts.diagnostic_api
     local sensitive = opts.sensitive == true
 
-    local results = { pcall(function()
-        if req_opts.url == ServicePolicy.GATEWAY_URL then
-            req_opts.create = function() return require("weread.lib.tls").create(req_opts.url)() end
-        end
-        return http.request(req_opts)
-    end) }
+    local results = { pcall(http.request, req_opts) }
     socketutil:reset_timeout()
     if not results[1] then
         if sensitive then
@@ -312,47 +307,22 @@ local function perform_request(opts)
 end
 
 function Client:request(opts)
+    -- Tencent requires a recognized client integration. Until that is
+    -- available, stop before consulting any credentials or opening a socket.
+    if not ServicePolicy.allows_legacy(self.settings) then error(ServicePolicy.BLOCKED, 0) end
     opts = opts or {}
     local endpoint = self.settings.mock_endpoint
-    if endpoint ~= nil then
-        if not ServicePolicy.allows_legacy(self.settings) then error(ServicePolicy.BLOCKED, 0) end
-        -- Mock data is stored separately. Force both the connection host and
-        -- proxy to the validated local server, with no Internet fallback.
-        return perform_request({
-            url = endpoint .. "/__proxy?url=" .. WeRead.urlencode(opts.url),
-            method = opts.method, body = opts.body, sink = opts.sink, timeout = opts.timeout,
-            headers = {
-                ["User-Agent"] = header_value(opts.headers, "User-Agent") or WeRead.USER_AGENT,
-                ["Accept"] = header_value(opts.headers, "Accept") or "application/json, text/plain, */*",
-                ["Content-Type"] = header_value(opts.headers, "Content-Type"),
-            },
-            proxy = endpoint, sensitive = opts.sensitive, diagnostic_api = opts.diagnostic_api,
-        })
-    end
-
-    if opts.url ~= ServicePolicy.GATEWAY_URL or opts.method ~= "POST"
-        or type(opts.body) ~= "string" or #opts.body > 512 * 1024 or http.PROXY then
-        error(ServicePolicy.BLOCKED, 0)
-    end
-    local key = self.settings:get("api_key", "")
-    if not ServicePolicy.valid_api_key(key)
-        or header_value(opts.headers, "Authorization") ~= "Bearer " .. key then
-        error(ServicePolicy.BLOCKED, 0)
-    end
-    local ok, payload = pcall(self.json_decode, self, opts.body)
-    local operation = ok and ServicePolicy.allowed_operation(payload, key)
-    if not operation then error(ServicePolicy.BLOCKED, 0) end
-
+    -- Mock data is stored separately. Force both the connection host and
+    -- proxy to the validated local server, with no Internet fallback.
     return perform_request({
-        url = ServicePolicy.GATEWAY_URL,
-        method = "POST", body = self:json_encode(payload), sink = opts.sink, timeout = opts.timeout,
+        url = endpoint .. "/__proxy?url=" .. WeRead.urlencode(opts.url),
+        method = opts.method, body = opts.body, sink = opts.sink, timeout = opts.timeout,
         headers = {
-            ["User-Agent"] = "KOReader WeRead plugin",
-            ["Accept"] = "application/json",
-            ["Content-Type"] = "application/json",
-            ["Authorization"] = "Bearer " .. key,
+            ["User-Agent"] = header_value(opts.headers, "User-Agent") or WeRead.USER_AGENT,
+            ["Accept"] = header_value(opts.headers, "Accept") or "application/json, text/plain, */*",
+            ["Content-Type"] = header_value(opts.headers, "Content-Type"),
         },
-        sensitive = true, diagnostic_api = operation,
+        proxy = endpoint, sensitive = opts.sensitive, diagnostic_api = opts.diagnostic_api,
     })
 end
 
@@ -370,10 +340,7 @@ function Client:test_mock_connection(config)
 end
 
 function Client:request_follow(opts, max_redirects)
-    if not ServicePolicy.allows_legacy(self.settings) then
-        local text, code, headers, status = self:request(opts)
-        return text, code, headers, status, opts.url
-    end
+    if not ServicePolicy.allows_legacy(self.settings) then error(ServicePolicy.BLOCKED, 0) end
     local request_opts = deepcopy(opts or {})
     local on_redirect = request_opts.on_redirect
     request_opts.on_redirect = nil
@@ -639,6 +606,7 @@ function Client:renew_cookie()
 end
 
 function Client:gateway(api_name, params)
+    if not ServicePolicy.allows_legacy(self.settings) then error(ServicePolicy.BLOCKED, 0) end
     local payload = merge_req_opts({
         api_name = api_name,
         skill_version = (params and params.skill_version) or WeRead.SKILL_VERSION
