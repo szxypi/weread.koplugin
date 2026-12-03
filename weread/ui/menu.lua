@@ -248,6 +248,13 @@ function M:getMainMenuItems()
                 mark_return.back(self,departure)
             end)})
         end
+        local before_search=mark_return and mark_return.available(self,'search')
+        if before_search then
+            local label=_('Return to page before search')
+            table.insert(reader_items,1,{text=label,callback=self:safeCallback(label,function()
+                mark_return.back(self,before_search)
+            end)})
+        end
         if require('weread.lib.native_direct_path').contains(self.settings,self.ui.document.file) then
             local document,session=self.ui.document,self._reader_session_gen
             table.insert(reader_items,1,{text=_('WeRead · Quick menu'),callback=self:safeCallback(_('WeRead · Quick menu'),function()

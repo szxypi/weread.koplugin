@@ -164,6 +164,7 @@ def main():
     parser.add_argument('--search-local-interrupt', action='store_true')
     parser.add_argument('--search-local-restart', action='store_true')
     parser.add_argument('--cached-signed-out', action='store_true')
+    parser.add_argument('--cached-return', action='store_true', help='Return to the original EPUB after a saved search hit')
     parser.add_argument('--cached-no-catalog', action='store_true')
     parser.add_argument('--cached-newer-catalog', action='store_true', help='Search a chapter saved before a catalog update')
     parser.add_argument('--cached-full', action='store_true')
@@ -230,7 +231,7 @@ def main():
         parser.error('local interruption fixture requires local download')
     if args.search_local_restart and not args.search_local_interrupt:
         parser.error('local restart fixture requires local interruption')
-    if (args.cached_signed_out or args.cached_no_catalog or args.cached_newer_catalog or args.cached_full or args.cached_incomplete
+    if (args.cached_signed_out or args.cached_return or args.cached_no_catalog or args.cached_newer_catalog or args.cached_full or args.cached_incomplete
             or args.cached_alternate_full or args.cached_sparse_full or args.cached_dense_chapter
             or args.cached_damaged or args.cached_legacy_copies or args.cached_dual or args.cached_ignore_case or args.cached_restore_catalog
             or args.cached_limit or args.cached_large_uid or args.cached_refine) and args.probe!='cached-search':
@@ -376,6 +377,7 @@ def main():
                                         WEREAD_TEST_SEARCH_LOCAL_INTERRUPT='1' if args.search_local_interrupt else '0',
                                         WEREAD_TEST_SEARCH_LOCAL_RESTART='1' if args.search_local_restart else '0',
                                         WEREAD_TEST_CACHED_SIGNED_OUT='1' if args.cached_signed_out else '0',
+                                        WEREAD_TEST_CACHED_RETURN='1' if args.cached_return else '0',
                                         WEREAD_TEST_CACHED_NO_CATALOG='1' if args.cached_no_catalog else '0',
                                         WEREAD_TEST_CACHED_NEWER_CATALOG='1' if args.cached_newer_catalog else '0',
                                         WEREAD_TEST_CACHED_FULL='1' if args.cached_full else '0',
@@ -583,6 +585,8 @@ def main():
                     print('PASS: '+str(log));return
                 marker=b'\nWEREAD_CACHED_SEARCH_UI='
                 assert raw.count(marker)==1, 'missing cached search result'
+                if args.cached_return:
+                    assert b'PASS: returned from a downloaded search hit to the original EPUB and bookmark' in raw
                 if args.cached_refine:
                     assert b'PASS: downloaded search refinement preserved the old page' in raw
                     assert (root/'evidence/cached-search-refinement.png').is_file()

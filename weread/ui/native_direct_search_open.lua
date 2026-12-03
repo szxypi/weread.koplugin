@@ -26,7 +26,7 @@ function M.on_view_changed(host)
     local ctx=host._native_direct_search_open
     if ctx and not ctx.committing and ctx.current and not ctx.current() then M.cancel(host) end
 end
-function M.start(host,entry,hit,keyword,ignore_case,callbacks,same_copy)
+function M.start(host,entry,hit,keyword,ignore_case,callbacks,same_copy,departure)
     local reader,settings,library=host.ui,host.settings,host.library_db
     local doc=reader and reader.document;local scope=settings:get_auth_scope()
     local at=doc and location(reader,doc);local account=library and library:accountKey()
@@ -95,6 +95,7 @@ function M.start(host,entry,hit,keyword,ignore_case,callbacks,same_copy)
             local used=false;local started=os.time()
             local epoch=host.discovery_epoch or 0
             local committed=false
+            local origin
             local archive=result.file.open_snapshot.archive
             local function copies_current()
                 return source_stamp and Open.active_file_stamp(host,ctx.file)==source_stamp
@@ -109,6 +110,7 @@ function M.start(host,entry,hit,keyword,ignore_case,callbacks,same_copy)
                 -- Closing the results can also run a native widget callback.
                 committed=reader_current() and host.discovery_epoch==expected_epoch and copies_current()
                 if not committed and reader_current() then notice() end
+                if committed then origin=require('weread.ui.mark_navigation_return').capture(host,account,scope,'search') end
                 return committed
             end
             local function handoff(next_reader)
@@ -123,7 +125,7 @@ function M.start(host,entry,hit,keyword,ignore_case,callbacks,same_copy)
                     or not Open.active_file_stamp(next_host,path,archive) then return false end
                 local identity=Identity.read_document(next_doc,target.book_id)
                 if identity.book_id~=target.book_id or identity.book_version~=target.book_version or identity.file_id~=file_id then return false end
-                return M.receive(next_host,target,result.hit,keyword,ignore_case,scope,account)
+                return M.receive(next_host,target,result.hit,keyword,ignore_case,scope,account,origin)
             end
             local pinned={}
             for key,value in pairs(target) do pinned[key]=value end
@@ -168,6 +170,9 @@ function M.start(host,entry,hit,keyword,ignore_case,callbacks,same_copy)
                 if host._native_direct_search_open~=ctx then return end
                 M.cancel(host)
                 if not verified then notice() end
+                if verified and departure then
+                    require('weread.ui.mark_navigation_return').attach(host,departure,result.file.open_snapshot.archive)
+                end
             end)
         end
         ctx.task=step;UI:scheduleIn(.1,step)
@@ -176,7 +181,7 @@ function M.start(host,entry,hit,keyword,ignore_case,callbacks,same_copy)
         return Search.resolve_hit(host.settings,scope.vid,entry,keyword,hit,ignore_case,active,same_copy)
     end,locate)
 end
-function M.receive(host,entry,hit,keyword,ignore_case,scope,account)
+function M.receive(host,entry,hit,keyword,ignore_case,scope,account,departure)
     M.cancel(host)
     local reader=host.ui;local doc=reader and reader.document;local at=doc and location(reader,doc)
     if not at or not scope or not host.settings:auth_scope_matches(scope) or not host.library_db
@@ -189,7 +194,7 @@ function M.receive(host,entry,hit,keyword,ignore_case,scope,account)
         if age<0 or age>120 or host.ui~=reader or reader.document~=doc or (host._reader_session_gen or 0)~=incoming.session
             or not Context.same_location(at,location(reader,doc)) or not host.settings:auth_scope_matches(scope)
             or not host.library_db or host.library_db:accountKey()~=account then return end
-        M.start(host,entry,hit,keyword,ignore_case,nil,true)
+        M.start(host,entry,hit,keyword,ignore_case,nil,true,departure)
     end
     host._native_direct_search_incoming=incoming;UI:scheduleIn(.1,incoming.task);return true
 end

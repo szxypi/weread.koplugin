@@ -3,6 +3,7 @@ require('setupkoenv')
 io.stdout:setvbuf('no')
 local home,evidence=assert(os.getenv('KO_HOME')),assert(os.getenv('WEREAD_EVIDENCE'))
 local signed_out=os.getenv('WEREAD_TEST_CACHED_SIGNED_OUT')=='1'
+local test_return=os.getenv('WEREAD_TEST_CACHED_RETURN')=='1'
 local no_catalog=os.getenv('WEREAD_TEST_CACHED_NO_CATALOG')=='1'
 local newer_catalog=os.getenv('WEREAD_TEST_CACHED_NEWER_CATALOG')=='1'
 local full=os.getenv('WEREAD_TEST_CACHED_FULL')=='1'
@@ -462,15 +463,25 @@ function Client:request(options)
 end
 local UI=require('ui/uimanager');UI:setRunForeverMode();UI:setInputTimeout(0)
 local socket=require('socket')
-local reader=require('apps/reader/readerui'):new{dimen=Device.screen:getSize(),
-    document=require('document/documentregistry'):openDocument((alternate_full or sparse_full) and book.cached_full_book or book.cached_file)}
-UI:show(reader);UI:shiftScheduledTasksBy(-1e9);UI:handleInput()
+local Reader=require('apps/reader/readerui')
+local opening=(alternate_full or sparse_full) and book.cached_full_book or book.cached_file
+local reader
+if test_return then
+    Reader:showReader(opening)
+else
+    reader=Reader:new{dimen=Device.screen:getSize(),document=require('document/documentregistry'):openDocument(opening)}
+    UI:show(reader);UI:shiftScheduledTasksBy(-1e9);UI:handleInput()
+end
 local function wait(predicate)
     local deadline=socket.gettime()+(long_full and 160 or 45)
     while not predicate() do
         UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01)
         assert(socket.gettime()<deadline,'cached search UI timed out')
     end
+end
+if test_return then
+    wait(function() return Reader.instance and Reader.instance.weread end)
+    reader=Reader.instance
 end
 local plugin=assert(reader.weread)
 if signed_out then
@@ -846,6 +857,12 @@ for _i,item in ipairs(owner.menu.item_table) do if item.text==label then selecte
 assert(selected,'cached search result missing')
 local expected_file=(alternate_full or sparse_full) and book.cached_file
     or full and book.cached_full_book or book.cached_chapters[second_uid]
+local origin
+if test_return then
+    assert(reader.document.file~=expected_file,'search-return fixture needs a cross-file result')
+    if not reader.bookmark:isPageBookmarked() then reader.bookmark:toggleBookmark() end
+    origin={path=reader.document.file,xpointer=reader.rolling.xpointer,page=reader.document:getCurrentPage()}
+end
 if reader.document.file==expected_file and not long_catalog then
     local document=reader.document
     local page,position,session=reader:getCurrentPage(),document:getXPointer(),plugin._reader_session_gen
@@ -880,6 +897,22 @@ if signed_out then
 end
 assert(reader.document:isXPointerInCurrentPage(assert(plugin.progress_sync.source_anchor).xpointer))
 assert(not plugin.progress_sync.verified and not plugin.read_report.job)
+if origin then
+    local tr=require('weread.lib.plugin_util').tr
+    local function return_action(active)
+        for _,row in ipairs(active:getMainMenuItems()) do
+            if row.text==tr('Return to page before search') then return row end
+        end
+    end
+    assert(return_action(plugin),'ordinary EPUB search did not keep a return action').callback()
+    wait(function() return Reader.instance and Reader.instance.document.file==origin.path end)
+    local returned=Reader.instance
+    assert(returned.rolling.xpointer==origin.xpointer and returned.document:getCurrentPage()==origin.page
+        and returned.bookmark:isPageBookmarked() and not return_action(returned.weread),
+        'ordinary EPUB search return lost the page or bookmark, or reused the return action')
+    assert(require('weread.lib.local_export').in_local_resume(returned.weread))
+    print('PASS: returned from a downloaded search hit to the original EPUB and bookmark')
+end
 if no_catalog or newer_catalog then
     assert(plugin.progress_sync.file_resume and plugin.progress_sync.file_resume.local_only)
     local saved=assert(plugin.settings:get_book(book_id))

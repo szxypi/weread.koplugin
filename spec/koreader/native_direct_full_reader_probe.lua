@@ -48,6 +48,115 @@ assert(first.document.file==input.first and host.settings.data_dir==settings.dat
 assert(not host:detectWeReadBook() and not host._current_weread_book_id)
 local report_id,_,reason=host.read_report:resolve_target();assert(not report_id and reason=='native_direct_local_only')
 assert(first.document:getPageCount()>2 and first.rolling)
+if input.search_return or input.search_return_reopen then
+    local tr=require('weread.lib.plugin_util').tr
+    local Pending=require('weread.lib.native_direct_pending')
+    local scope=host.settings:get_auth_scope()
+    local old_note={revision=28}
+    local requests=0
+    require('weread.lib.client').request=function()
+        requests=requests+1;error('offline search return attempted HTTP')
+    end
+    local function menu_item(reader_plugin,label)
+        for _,row in ipairs(reader_plugin:getMainMenuItems()) do if row.text==tr(label) then return row end end
+    end
+    local label='Return to page before search'
+    local function local_pending(reader_plugin,origin)
+        local function valid() return reader_plugin.settings:auth_scope_matches(scope) end
+        return Pending.read(reader_plugin.library_db,reader_plugin.settings,scope,origin.entry,valid)
+    end
+    if input.search_return_reopen then
+        local origin=input.search_return_reopen
+        local proof=assert(host.library_db:getProfileState('search_navigation_return_v1'))
+        assert(not menu_item(host,'Return to page before note'))
+        assert(menu_item(host,label),'search return unavailable after reopening the exact destination').callback()
+        pump(function() return Reader.instance and Reader.instance~=first end,'return to the original EPUB')
+        local returned=Reader.instance
+        local pending=local_pending(returned.weread,origin)
+        assert(returned.document.file==origin.path and returned.rolling.xpointer==origin.xpointer
+            and returned.bookmark:isPageBookmarked() and pending and pending.xpointer==origin.xpointer,
+            'search return lost the original text anchor, bookmark, or pending offline position')
+        assert(returned.view.view_mode==origin.mode)
+        if origin.mode=='scroll' then
+            assert(returned.document:getCurrentPos()==origin.pos,'search return lost the original scroll offset: '..json.encode{
+                before=origin.pos,stored=proof.point.viewport,
+                returned=require('weread.lib.chapter_link_position').capture(returned).viewport})
+        else assert(returned.document:getCurrentPage()==origin.page,'search return opened the wrong page') end
+        local active=returned.weread
+        local used=assert(active.library_db:getProfileState('search_navigation_return_v1'))
+        assert(not used.point and active.library_db:getProfileState('mark_navigation_return_v1').revision==old_note.revision)
+        assert(require('weread.lib.local_export').in_local_resume(active) and requests==0)
+        print('WEREAD_DIRECT_SEARCH_RETURN='..json.encode{reopened=true,requests=requests})
+        os.exit(0)
+    end
+    first.rolling:onGotoPage(3);UI:forceRePaint()
+    if input.scroll then
+        first.document.configurable.view_mode=1
+        first:handleEvent(require('ui/event'):new('SetViewMode','scroll'))
+        first.rolling:_gotoPos(first.document:getCurrentPos()+71)
+        first.rolling.xpointer=first.document:getXPointer()
+        assert(first.view.view_mode=='scroll')
+    end
+    local function valid() return host.settings:auth_scope_matches(scope) end
+    local entry=assert(require('weread.lib.native_direct_cache').identify(host.settings,scope.vid,input.first,valid))
+    local origin={path=input.first,mode=first.view.view_mode,entry=entry,xpointer=first.rolling.xpointer,
+        page=first.document:getCurrentPage(),pos=first.document:getCurrentPos()}
+    assert(Pending.save(host.library_db,host.settings,scope,entry,origin.xpointer,valid,local_pending(host,origin)))
+    assert(host.library_db:putProfileState('mark_navigation_return_v1',old_note))
+    if not first.bookmark:isPageBookmarked() then first.bookmark:toggleBookmark() end
+
+    quick(host,'search_cached')
+    pump(function() return host._native_direct_search and host._native_direct_search.input end,'search input')
+    local owner=host._native_direct_search
+    owner.input:setInputText('Chapter 38 native marker, paragraph 50');owner.input.buttons[1][2].callback()
+    pump(function() return owner.finished and not owner.job end,'search results')
+    local hit=assert(owner.value[1])
+    local item
+    for _,row in ipairs(owner.menu.item_table) do
+        if row.text==hit.title..' · '..hit.hit.context then item=row;break end
+    end
+    owner.menu:onMenuSelect(assert(item))
+    assert(host.busy_message):onTapClose()
+    assert(Reader.instance==first and not menu_item(host,label),'a cancelled search created a return')
+    owner.menu:onMenuSelect(item)
+    pump(function() return Reader.instance and Reader.instance~=first end,'open the found chapter')
+    local destination=Reader.instance
+    local active=destination.weread
+    pump(function() return destination.document.file==input.second and not active._native_direct_search_incoming
+        and not active._native_direct_search_open end,'apply the verified result')
+    local back=assert(menu_item(active,label),'the verified search result did not expose the return action')
+    assert(not menu_item(active,'Return to page before note'))
+    pump(function()
+        local receipt=active.library_db:getProfileState('search_navigation_return_v1')
+        return receipt and receipt.arrival and receipt.arrival.path==input.second
+    end,'save the independently verified search return')
+    local before=destination.rolling.xpointer
+    active.settings:set('auth_epoch',scope.epoch+1);assert(active.settings:flush())
+    back.callback()
+    assert(Reader.instance==destination and not menu_item(active,label),'new authorization inherited the old return')
+    active.settings:set('auth_epoch',scope.epoch);assert(active.settings:flush())
+    local path=input.scroll and input.second or input.first
+    local close=active.closeWeReadUI
+    active.closeWeReadUI=function(closing,...)
+        close(closing,...);closing.closeWeReadUI=close
+        local old=assert(io.open(path,'rb'))
+        local bytes=assert(old:read('*a'));assert(old:close())
+        assert(os.rename(path,path..'.original'))
+        local replace=assert(io.open(path,'wb'));assert(replace:write(bytes));assert(replace:close())
+    end
+    back.callback()
+    assert(Reader.instance==destination and destination.rolling.xpointer==before,
+        'search return accepted a late archive replacement')
+    assert(os.rename(path..'.original',path))
+    local notice=UI:getTopmostVisibleWidget()
+    assert(notice and notice.text==tr('The original reading position is unavailable or has changed.'))
+    UI:close(notice)
+    -- Renaming back can advance ctime. The fresh process must verify the bytes.
+    destination:onClose(false)
+    assert(requests==0)
+    print('WEREAD_DIRECT_SEARCH_RETURN='..json.encode{replacement_refused=true,scope_refused=true,requests=requests,origin=origin})
+    os.exit(0)
+end
 first.rolling:onGotoPage(2);UI:forceRePaint();local anchor=assert(first.document:getXPointer())
 if input.adjacent_recovery then
     local Cache=require('weread.lib.native_direct_cache')

@@ -1006,6 +1006,7 @@ local zh = {
     ["Export local notes"] = "导出本机笔记",
     ["Return to original reading page"] = "返回原阅读页",
     ["Return to page before note"] = "返回笔记跳转前的页面",
+    ["Return to page before search"] = "返回搜索跳转前的页面",
     ["The original reading position is unavailable or has changed."] = "原阅读位置已变化或不可用。",
     ["Export all saved notebook notes"] = "批量导出已保存笔记",
     ["Export saved notes from all books into one TXT file? Only notes saved on this device are included."] = "将所有书籍在本机已保存的笔记合并导出为一个 TXT 文件？",

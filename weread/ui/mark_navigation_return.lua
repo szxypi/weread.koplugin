@@ -7,6 +7,10 @@ local Context=require('weread.lib.source_context')
 local _=require('weread.lib.plugin_util').tr
 local M={}
 local MAX_ARCHIVE_BYTES=512*1024*1024
+local slots={
+    note={receipt='_mark_navigation_return',loaded='_mark_navigation_return_loaded'},
+    search={receipt='_search_navigation_return',loaded='_search_navigation_return_loaded'},
+}
 
 local function file_info(path)
     return require('libs/libkoreader-lfs').symlinkattributes(path)
@@ -22,8 +26,11 @@ local function same_copy(current,expected)
 end
 
 local function same_scope(host,origin)
-    return host.settings.data_dir==origin.data_dir and host.library_db:accountKey()==origin.account
-        and host.settings:auth_scope_matches(origin.scope)
+    if host.settings.data_dir~=origin.data_dir or not host.library_db
+        or host.library_db:accountKey()~=origin.account then return false end
+    if origin.scope then return host.settings:auth_scope_matches(origin.scope) end
+    return origin.kind=='search' and origin.account==nil and not host.settings:get_auth_scope()
+        and not host.settings:get_auth_scope(true) and host.settings:get('auth_epoch',0)==origin.auth_epoch
 end
 
 local function active_document(host)
@@ -34,19 +41,20 @@ local function active_document(host)
     end
 end
 
-function M.capture(host,account,scope)
+function M.capture(host,account,scope,kind)
     local doc=active_document(host)
     local original=doc and LocalExport.opened_stamp(doc)
     if not original or stamp(doc.file)~=original then return end
-    local origin={path=doc.file,stamp=original,data_dir=host.settings.data_dir,account=account,scope=scope}
+    local origin={path=doc.file,stamp=original,data_dir=host.settings.data_dir,account=account,scope=scope,
+        kind=kind or 'note',auth_epoch=not scope and host.settings:get('auth_epoch',0) or nil}
     if not same_scope(host,origin) then return end
     local point=NativePosition.capture(host.ui)
     if type(point.xpointer)=='string' and #point.xpointer>0 and #point.xpointer<=8192
         and doc:isXPointerInDocument(point.xpointer) then
         origin.point=point
         -- Capture happens in the verified cross-file dispatch. Invalidate the
-        -- previous handoff even if the incoming note is later cancelled.
-        origin.reservation=Store.reserve(host.library_db)
+        -- previous handoff in this slot even if the incoming jump is cancelled.
+        if scope and account then origin.reservation=Store.reserve(host.library_db,origin.kind) end
         return origin
     end
 end
@@ -83,7 +91,7 @@ local function persist(host,receipt)
     end)
     if not ok then return end
     pcall(worker.start,worker,function() return verify(receipt) end,function(files)
-        if type(files)~='table' or not files.origin or not files.arrival or host._mark_navigation_return~=receipt
+        if type(files)~='table' or not files.origin or not files.arrival or host[receipt.slot.receipt]~=receipt
             or host.library_db~=db or not same_scope(host,receipt.origin)
             or stamp(receipt.origin.path)~=files.origin.stamp or stamp(receipt.path)~=files.arrival.stamp then return end
         receipt.saved=Store.save(db,reservation,receipt.origin,files)
@@ -95,34 +103,37 @@ function M.attach(host,origin,verified_stamp)
     local opened=doc and LocalExport.opened_stamp(doc)
     if not opened or doc.file==origin.path or not same_scope(host,origin) or stamp(doc.file)~=opened
         or not Open.matches_opened_file(doc.file,verified_stamp) then return end
-    local receipt={origin=origin,document=doc,session=host._reader_session_gen,path=doc.file,stamp=opened}
-    host._mark_navigation_return=receipt
+    local slot=slots[origin.kind]
+    local receipt={origin=origin,document=doc,session=host._reader_session_gen,path=doc.file,stamp=opened,slot=slot}
+    host[slot.receipt]=receipt
     persist(host,receipt)
 end
 
 local function is_live(host,receipt)
-    return receipt and host._mark_navigation_return==receipt and active_document(host)==receipt.document
+    return receipt and host[receipt.slot.receipt]==receipt and active_document(host)==receipt.document
         and receipt.document.file==receipt.path and host._reader_session_gen==receipt.session
         and same_scope(host,receipt.origin)
 end
 
-function M.available(host)
-    local receipt=host._mark_navigation_return
+function M.available(host,kind)
+    kind=kind or 'note'
+    local slot=slots[kind]
+    local receipt=host[slot.receipt]
     if is_live(host,receipt) then return receipt end
     local doc=active_document(host)
     local opened=doc and LocalExport.opened_stamp(doc)
     if not opened or type(doc.file)~='string' or not doc.file:lower():match('%.epub$')
-        or host._mark_navigation_return_loaded==doc then return end
-    host._mark_navigation_return_loaded=doc
+        or host[slot.loaded]==doc then return end
+    host[slot.loaded]=doc
     local scope=host.settings:get_auth_scope()
     local account=host.library_db:accountKey()
     if not account or not scope or not host.settings:auth_scope_matches(scope) then return end
-    local saved,origin=Store.load(host.library_db,account,scope,host.settings.data_dir)
+    local saved,origin=Store.load(host.library_db,kind,account,scope,host.settings.data_dir)
     if not saved or doc.file~=saved.arrival.path or stamp(doc.file)~=opened or not same_copy(opened,saved.arrival.stamp)
         or not same_copy(stamp(origin.path),origin.stamp) then return end
     receipt={origin=origin,document=doc,session=host._reader_session_gen,path=doc.file,stamp=opened,
-        saved=saved,reopened=true}
-    host._mark_navigation_return=receipt
+        saved=saved,reopened=true,slot=slot}
+    host[slot.receipt]=receipt
     return receipt
 end
 
@@ -148,12 +159,12 @@ local function land(host,receipt,origin_stamp,current)
         if current_stamp~=LocalExport.opened_stamp(doc)
             or not same_copy(current_stamp,origin_stamp)
             or not NativePosition.restore(reader,origin.point) then return unavailable(active) end
-        if receipt.saved then Store.consume(active.library_db,receipt.saved) end
+        if receipt.saved then Store.consume(active.library_db,origin.kind,receipt.saved) end
     end,{dispatch_guard=function(closed)
         if not current(closed) then return false end
         if stamp(receipt.path)~=receipt.stamp or stamp(origin.path)~=origin_stamp
-            or receipt.reopened and not Store.owns(host.library_db,receipt.saved) then return unavailable(host) end
-        if closed then host._mark_navigation_return=nil end
+            or receipt.reopened and not Store.owns(host.library_db,origin.kind,receipt.saved) then return unavailable(host) end
+        if closed then host[receipt.slot.receipt]=nil end
         return true
     end})
 end
@@ -169,7 +180,7 @@ function M.back(host,receipt)
             and Context.same_location(before,location(host,receipt.document))
     end
     if not receipt.reopened then return land(host,receipt,receipt.origin.stamp,current) end
-    if stamp(receipt.path)~=receipt.stamp or not Store.owns(library,receipt.saved) then return unavailable(host) end
+    if stamp(receipt.path)~=receipt.stamp or not Store.owns(library,receipt.origin.kind,receipt.saved) then return unavailable(host) end
     return Open.start(host,receipt,current,function() return verify(receipt) end,function(files)
         if type(files)~='table' or not files.origin or not files.arrival
             or files.arrival.stamp~=receipt.stamp then return unavailable(host) end

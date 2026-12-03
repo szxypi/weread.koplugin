@@ -120,8 +120,9 @@ local function remember_history(host,origin)
     if moved then pcall(origin.link.addCurrentLocationToStack,origin.link,origin.location) end
 end
 local function capture_departure(host,owner,job)
-    if job.remember_location and Context.same_location(job.location,reader_location(host)) then
-        return require('weread.ui.mark_navigation_return').capture(host,owner.account,owner.scope)
+    if (job.remember_location or owner.local_search) and Context.same_location(job.location,reader_location(host)) then
+        return require('weread.ui.mark_navigation_return').capture(host,owner.account,owner.scope,
+            owner.local_search and 'search' or 'note')
     end
 end
 local function cancel_reading_report(host,book_id)
