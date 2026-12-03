@@ -2174,6 +2174,16 @@ function M:showBookMenu(book, options)
             self:showSavedChapters(book_id,view)
         end
     end)}
+    local offline_check
+    if self.client and (saved.cached_full_book or saved.cached_file
+        or type(saved.cached_chapters)=='table' and next(saved.cached_chapters)) then
+        local label=_('Check offline chapters')
+        offline_check={text=label,callback=self:safeCallback(label,function()
+            if footer_current() and not view._shelf_popup then
+                require('weread.ui.offline_book_check').start(self,view,load_saved,footer_current)
+            end
+        end)}
+    end
     local retained_action
     if retained_epub or pending_retained then
         local label=_('Earlier EPUB copies')
@@ -2201,6 +2211,7 @@ function M:showBookMenu(book, options)
         if has_chapters or full or summary and summary.has_checkpoints then
             list[#list+1]=downloaded_action
         end
+        if offline_check then list[#list+1]=offline_check end
         local retained_index=#list+1
         if retained_epub then list[retained_index]=retained_action end
         for index=before_native+1,#actions do list[#list+1]=actions[index] end
