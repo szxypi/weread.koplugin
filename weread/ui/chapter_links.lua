@@ -71,11 +71,14 @@ local function same_order(primary,saved)
     return true
 end
 
+local function linked_book_id(host,native)
+    local id=native and native.book_id or host._current_weread_book_id
+    return id and tostring(id)
+end
 local function link_reader(host,native,combined)
     local ui=host.ui
-    local id=native and native.book_id or host._current_weread_book_id
+    local id=linked_book_id(host,native)
     if not id or not ui or not ui.document or not ui.rolling or not ui.link then return end
-    id=tostring(id)
     local identity=Identity.read_document(ui.document,id)
     if combined then
         if identity.file_id~=combined.file_id then return end
@@ -113,6 +116,7 @@ local function checked_book(host,job,target,cache_committed)
     if target then path,uid,file_id,file_stamp=target.target_path,target.target_uid,target.target_file_id,target.target_stamp end
     local current=describe_reader(host,job,target and target.native,target and target.combined)
     if not current or current.path~=path or current.file_id~=file_id or not file_stamp then return end
+    if job.return_snapshot and not Return.current(host,job.return_snapshot) then return end
     if target then
         if not Open.matches_opened_file(path,file_stamp) then return end
     elseif Open.stamp(path)~=file_stamp then return end
@@ -327,7 +331,7 @@ local function open(host,job,result,book)
         and (job.native or job.book_version>=Identity.version(book.bookVersion)) and Open.active_file_stamp(host,job.path)
     local consumed=job.return_snapshot
     if not consumed and job.direction=='back' then
-        local raw=Return.read(host)
+        local raw=Return.read(host,job.book_id)
         local saved=Return.load(host,job,raw)
         if saved and saved.origin.path==result.target_path and saved.origin.file_id==result.target_file_id then consumed=raw end
     end
@@ -891,9 +895,10 @@ local function go_history(host,direction)
     -- A native location in the stack belongs to ReaderLink, even without
     -- a cross-file marker. Consult the saved return only at the end of Back.
     if not target and (direction~='back' or index>=1) then return false end
-    local raw=not target and Return.read(host)
+    local raw=not target and Return.read(host,linked_book_id(host,host._chapter_links and host._chapter_links.native))
     if not target and not raw then return false end
     local current=describe_reader(host)
+    if not current then return target~=nil end
     if not target then
         local saved=Return.load(host,current,raw)
         if not saved then return false end
@@ -905,7 +910,7 @@ local function go_history(host,direction)
             file_id=origin.file_id,sha256=origin.sha256,combined=origin.combined,location=saved.location,
             catalog=saved.catalog,snapshot=saved.catalog_kind~='regular' and {kind=saved.catalog_kind} or nil}
     end
-    if not current or target.owner~=current.owner or target.book_id~=current.book_id
+    if target.owner~=current.owner or target.book_id~=current.book_id
         or not host.settings:auth_scope_matches(target.auth) then return true end
     current.direction,current.index,current.destination=direction,index,target
     return start_check(host,current)

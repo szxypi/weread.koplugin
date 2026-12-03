@@ -75,6 +75,7 @@ def main():
     parser.add_argument('--chapter-link-scroll', action='store_true', help='Exercise standalone scroll viewport and suspend ownership')
     parser.add_argument('--chapter-link-return', action='store_true', help='Reopen a linked EPUB in a fresh process and go back offline')
     parser.add_argument('--chapter-link-imported-return', action='store_true', help='Use an unversioned imported book in the offline Back fixture')
+    parser.add_argument('--chapter-link-multi-return', action='store_true', help='Verify separate offline Back destinations for two downloaded books')
     parser.add_argument('--chapter-links', action='store_true', help='Exercise standalone chapter taps, downloads and cross-file history')
     parser.add_argument('--chapter-link-checkpoint', choices=('standard','selected'),
                         help='Set the paused download type in the chapter link fixture')
@@ -150,6 +151,8 @@ def main():
         parser.error('--chapter-link-return requires --chapter-link-scroll')
     if args.chapter_link_imported_return and not args.chapter_link_return:
         parser.error('--chapter-link-imported-return requires --chapter-link-return')
+    if args.chapter_link_multi_return and (not args.chapter_link_return or args.chapter_link_imported_return):
+        parser.error('--chapter-link-multi-return requires --chapter-link-return without --chapter-link-imported-return')
     if args.chapter_links and (args.chapter_link_preflight or args.footnotes or args.rich_footnotes or args.reading_flow or args.cached_resume):
         parser.error('--chapter-links uses a separate fixture')
     if (args.chapter_link_checkpoint or args.chapter_link_checkpoint_catalog_only or args.chapter_link_unweighted_combined
@@ -394,6 +397,8 @@ def main():
             environment['WEREAD_TEST_CHAPTER_LINK_RETURN'] = 'save'
         if args.chapter_link_imported_return:
             environment['WEREAD_TEST_CHAPTER_LINK_IMPORTED_RETURN'] = '1'
+        if args.chapter_link_multi_return:
+            environment['WEREAD_TEST_CHAPTER_LINK_MULTI_RETURN'] = '1'
         with (root / "evidence/runtime.log").open("w") as log:
             fixture = "book_reading_smoke.lua" if args.reading_flow else "discovery_smoke.lua"
             if guest_read:fixture='guest_login_read_smoke.lua'
@@ -447,11 +452,16 @@ def main():
                     report = json.loads((root / 'evidence/chapter-link-return-result.json').read_text())
                     assert report['result'] == 'PASS' and all(report.get(name) for name in (
                         'fresh_process', 'exact_pixels', 'native_history_priority', 'invalidated_auth_refused',
-                        'missing_and_replaced_origin_refused', 'consumed'))
+                        'consumed'))
+                    if not args.chapter_link_multi_return:
+                        assert report.get('missing_and_replaced_origin_refused')
                     if args.chapter_link_imported_return:
                         assert all(report.get(name) for name in (
                             'mixed_version_refused', 'new_edition_refused', 'foreign_cache_refused',
                             'ambiguous_mapping_refused', 'changed_catalog_refused', 'changed_archive_refused'))
+                    if args.chapter_link_multi_return:
+                        assert all(report.get(name) for name in (
+                            'independent_books', 'foreign_account_refused', 'legacy_migrated', 'replaced_receipt_refused'))
             if args.chapter_link_earlier and result.returncode==0:
                 before=server.request_totals.copy()
                 result=subprocess.run(['./luajit',str(REPO/'spec/koreader'/fixture),*fixture_args],cwd=runtime,

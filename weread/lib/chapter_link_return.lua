@@ -1,8 +1,13 @@
--- One offline Back destination per account. Native history stays in memory.
+-- The most recent offline Back destination for each of several books.
 local Access=require('weread.lib.read_access')
 local Identity=require('weread.lib.book_file_identity')
 local M={}
 local KEY='chapter_link_return_v1'
+local MAX_BOOKS=16
+
+local function revision(value)
+    return type(value)=='number' and value>0 and value%1==0 and value<1e15
+end
 
 local function text(value,limit)
     return type(value)=='string' and #value>0 and #value<=limit and not value:find('[%z%c]')
@@ -61,13 +66,15 @@ function M.imported(id)
 end
 
 local function bound(host,scope,account)
-    return host.library_db and host.library_db:accountKey()==account and host.settings:auth_scope_matches(scope)
+    return type(scope)=='table' and host.library_db and host.library_db:accountKey()==account
+        and host.settings:auth_scope_matches(scope)
 end
 
-local function record(host,scope,account,value)
-    if type(value)~='table' or value.schema~=1 or not text(account,64) or not bound(host,scope,account)
+local function record(scope,account,value)
+    if type(scope)~='table' or type(value)~='table' or value.schema~=1 or not text(account,64)
         or value.account~=account or value.vid~=scope.vid or value.epoch~=scope.epoch
         or type(value.book_id)~='string' or not Access.display_book_id(value.book_id)
+        or value.revision~=nil and not revision(value.revision)
         or type(value.version)~='number' or Identity.version(value.version)~=value.version or not digest(value.catalog) then return end
     local origin,arrival=file(value.origin),file(value.arrival)
     local location=position(value.location)
@@ -79,7 +86,7 @@ local function record(host,scope,account,value)
         or origin.combined or arrival.combined or origin.uid==arrival.uid
         or not origin.archive_sha256 or not arrival.archive_sha256) then return end
     return {schema=1,account=account,vid=scope.vid,epoch=scope.epoch,book_id=value.book_id,version=value.version,
-        catalog=value.catalog,catalog_kind=kind,origin=origin,arrival=arrival,location=location}
+        catalog=value.catalog,catalog_kind=kind,origin=origin,arrival=arrival,location=location,revision=value.revision}
 end
 
 local function read(library)
@@ -88,14 +95,31 @@ local function read(library)
     if ok then return value end
 end
 
-function M.read(host)
-    local raw=read(host.library_db)
-    if type(raw)=='table' and raw.schema==1 then return raw end
+local function entries(state)
+    if state==nil then return {},0 end
+    if type(state)~='table' then return end
+    if state.schema==1 then return {state},0 end -- A previous single-book receipt.
+    if state.schema~=2 or not revision(state.revision) or type(state.books)~='table' or #state.books>MAX_BOOKS then return end
+    local seen,count={},0
+    for i,item in pairs(state.books) do
+        if type(i)~='number' or i%1~=0 or i<1 or i>#state.books or type(item)~='table'
+            or item.schema~=1 or type(item.book_id)~='string' or not Access.display_book_id(item.book_id)
+            or seen[item.book_id] or item.revision~=nil and (not revision(item.revision) or item.revision>state.revision) then return end
+        count=count+1;seen[item.book_id]=true
+    end
+    if count==#state.books then return state.books,state.revision end
+end
+
+function M.read(host,book_id)
+    if type(book_id)~='string' or not Access.display_book_id(book_id) then return end
+    for _,item in ipairs(entries(read(host.library_db)) or {}) do
+        if item.book_id==book_id then return item end
+    end
 end
 
 function M.load(host,current,raw)
-    if not current or not raw then return end
-    local value=record(host,current.auth,current.owner,raw)
+    if not current or not raw or not bound(host,current.auth,current.owner) then return end
+    local value=record(current.auth,current.owner,raw)
     if value and value.book_id==current.book_id and value.version==current.book_version
         and value.arrival.path==current.path and value.arrival.file_id==current.file_id
         and (value.arrival.native==true)==(current.native~=nil)
@@ -104,23 +128,69 @@ function M.load(host,current,raw)
     end
 end
 
-function M.remember(host,scope,account,value)
+local function change(host,scope,account,update)
     local library=host.library_db
     if not library or not library.compareProfileState then return end
-    value.schema,value.account,value.vid,value.epoch=1,account,scope.vid,scope.epoch
-    local saved=record(host,scope,account,value)
-    if not saved then return end
-    local previous=read(library)
-    if bound(host,scope,account) then
-        pcall(library.compareProfileState,library,KEY,previous,saved,true)
+    -- A second process may have updated a different book. Compare against the
+    -- full current row again before attempting a bounded retry.
+    for _=1,3 do
+        if not bound(host,scope,account) then return end
+        local previous=read(library)
+        local books,last=entries(previous)
+        if not books or not revision(last+1) then return end
+        local next_books=update(books,last+1)
+        if not next_books or not bound(host,scope,account) then return end
+        local ok,changed=pcall(library.compareProfileState,library,KEY,previous,
+            {schema=2,revision=last+1,books=next_books},true)
+        if not ok or changed then return ok and changed end
     end
 end
 
+function M.remember(host,scope,account,value)
+    value.schema,value.account,value.vid,value.epoch,value.revision=1,account,scope.vid,scope.epoch,nil
+    local saved=record(scope,account,value)
+    if not saved then return end
+    return change(host,scope,account,function(books,next_revision)
+        saved.revision=next_revision
+        local next_books={saved}
+        for _,item in ipairs(books) do
+            if #next_books==MAX_BOOKS then break end
+            if item.book_id~=saved.book_id then
+                local other=record(scope,account,item)
+                if other then next_books[#next_books+1]=other end
+            end
+        end
+        return next_books
+    end)
+end
+
+local function same(left,right)
+    if type(left)~=type(right) then return false end
+    if type(left)~='table' then return left==right end
+    for key,value in pairs(left) do if not same(value,right[key]) then return false end end
+    for key in pairs(right) do if left[key]==nil then return false end end
+    return true
+end
+
+function M.current(host,raw)
+    return same(raw,M.read(host,raw.book_id))
+end
+
 function M.consume(host,scope,account,raw)
-    local library=host.library_db
-    if library and library.deleteProfileStateIf and record(host,scope,account,raw) then
-        pcall(library.deleteProfileStateIf,library,KEY,raw,true)
-    end
+    local previous=record(scope,account,raw)
+    if not previous then return end
+    return change(host,scope,account,function(books)
+        local next_books,removed={},false
+        for _,item in ipairs(books) do
+            if item.book_id==previous.book_id then
+                if not same(previous,record(scope,account,item)) then return end
+                removed=true
+            else
+                next_books[#next_books+1]=item
+            end
+        end
+        if removed then return next_books end
+    end)
 end
 
 return M

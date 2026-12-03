@@ -3,6 +3,7 @@ local repo, evidence = assert(arg[1]), assert(arg[2])
 local home = assert(os.getenv('KO_HOME'))
 local return_mode=os.getenv('WEREAD_TEST_CHAPTER_LINK_RETURN')
 local imported_return=os.getenv('WEREAD_TEST_CHAPTER_LINK_IMPORTED_RETURN')=='1'
+local multi_return=os.getenv('WEREAD_TEST_CHAPTER_LINK_MULTI_RETURN')=='1'
 require('setupkoenv')
 io.stdout:setvbuf('no')
 package.path = repo .. '/?.lua;' .. package.path
@@ -46,16 +47,33 @@ local notes=string.rep('<p>自写注释，图注前的合成文字。</p>',20)
     .. string.rep('<p>图注后的合成文字。</p>',80)
 local settings=require('weread.lib.settings'):new()
 local path,target_path
+local second={bookId='900014',title='另一册的返回位置',bookVersion=12,wordCount=4000,cache_dir=evidence..'/other-cache'}
+local second_path,second_target
 if return_mode=='reopen' then
     local copies=assert(settings:get_book(book.bookId)).cached_chapters
     path,target_path=assert(copies['1']),assert(copies['2'])
+    if multi_return then
+        copies=assert(settings:get_book(second.bookId)).cached_chapters
+        second_path,second_target=assert(copies['1']),assert(copies['2'])
+    end
 else
     path=Content.save_chapter_epub({},book,chapters[1],body,{},'',Identity.capture(book))
     target_path=Content.save_chapter_epub({},book,chapters[2],notes,{},'',Identity.capture(book))
     book.cached_chapters={['1']=path,['2']=target_path};book.chapters=chapters
     if imported_return then book._library_account_key=settings:account_state_scope() end
-    settings:set('books',{[book.bookId]=book})
-    assert(Content.save_catalog_cache({json_encode=function(_self,value) return json.encode(value) end},settings,book,chapters))
+    local books={[book.bookId]=book}
+    local codec={json_encode=function(_self,value) return json.encode(value) end}
+    assert(Content.save_catalog_cache(codec,settings,book,chapters))
+    if multi_return then
+        local other_body=body:gsub('id="ref"','id="second-ref"'):gsub('notes.xhtml#note','notes.xhtml#second-note')
+        local other_notes=notes:gsub('id="note"','id="second-note"'):gsub('body.xhtml#ref','body.xhtml#second-ref')
+        second_path=assert(Content.save_chapter_epub({},second,chapters[1],other_body,{},'',Identity.capture(second)))
+        second_target=assert(Content.save_chapter_epub({},second,chapters[2],other_notes,{},'',Identity.capture(second)))
+        second.cached_chapters={['1']=second_path,['2']=second_target}
+        second.chapters=chapters;books[second.bookId]=second
+        assert(Content.save_catalog_cache(codec,settings,second,chapters))
+    end
+    settings:set('books',books)
     settings:set('sync',{pull_on_open=false,upload_on_close=false})
     local cache=settings:get('cache');cache.auto_prefetch_next_chapter=false;cache.show_annotations=false;settings:set('cache',cache)
     settings:flush()
@@ -199,13 +217,109 @@ end,function()
     UIManager:forceRePaint();Screen:shot(evidence .. '/chapter-scroll-reflow.png')
     reader:onClose();reader=nil
 end}
-if return_mode=='save' then
+if multi_return then
+    local pairs_to_open={{book.bookId,path,target_path,'ref','note',73},
+        {second.bookId,second_path,second_target,'second-ref','second-note',107}}
+    local saved_return=require('weread.lib.chapter_link_return')
+    local expected={}
+    steps={}
+    local function add(step) steps[#steps+1]=step end
+    local function anchor(name) return '#_doc_fragment_0_ '..name end
+    local function close_reader(path_to_show)
+        reader:onClose(false)
+        reader:showFileManager(path_to_show)
+        reader=nil
+    end
+    if return_mode=='save' then
+        for index,pair in ipairs(pairs_to_open) do
+            add(function() ReaderUI:showReader(pair[2]) end)
+            add(function()
+                if not arrived(pair[2]) then return false end
+                scroll(reader.document:getPosFromXPointer(anchor(pair[4]))-pair[6]);expected[index]=snapshot()
+                tap()
+            end)
+            add(function()
+                if not arrived(pair[3]) then return false end
+                assert(reader.rolling.xpointer==anchor(pair[5]))
+                if index==1 then
+                    -- Simulate the on-disk row written before support for multiple books.
+                    local original=assert(saved_return.read(reader.weread,pair[1]))
+                    original.revision=nil
+                    assert(reader.weread.library_db:putProfileState('chapter_link_return_v1',original))
+                end
+                close_reader(pair[3])
+            end)
+        end
+        add(function() write('chapter-link-return-origin.json',expected) end)
+    else
+        local saved=assert(io.open(evidence..'/chapter-link-return-origin.json','rb'))
+        expected=json.decode(saved:read('*a'));assert(saved:close())
+        local before_refresh
+        for index,pair in ipairs(pairs_to_open) do
+            add(function() ReaderUI:showReader(pair[3]) end)
+            add(function()
+                if not arrived(pair[3]) then return false end
+                assert(#reader.link.location_stack==0,'new reader unexpectedly inherited native history')
+                local near=reader.document:getPosFromXPointer(anchor(pair[5]))
+                scroll(near-40);reader.link:addCurrentLocationToStack()
+                local local_xpointer=reader.rolling.xpointer
+                scroll(near+120);assert(reader.link:onGoBackLink(true))
+                assert(arrived(pair[3]) and reader.rolling.xpointer==local_xpointer,'native Back lost priority')
+                if index==1 then
+                    local store=reader.weread.settings
+                    local epoch=store:get('auth_epoch',0)
+                    store:set('auth_epoch',epoch+1);store:flush();reader.link:onGoBackLink(true)
+                    assert(arrived(pair[3]),'an old authorization opened the return')
+                    store:set('auth_epoch',epoch);store:flush()
+                    local account,cookies=store:get('account'),store:get('cookies')
+                    local foreign={};for key,value in pairs(cookies) do foreign[key]=value end
+                    foreign.wr_vid='900078'
+                    store:set('account',{user_vid='900078'});store:set('cookies',foreign);store:flush()
+                    assert(store:get_auth_scope().vid=='900078')
+                    reader.link:onGoBackLink(true)
+                    assert(arrived(pair[3]),'another account opened the return')
+                    store:set('account',account);store:set('cookies',cookies);store:set('auth_epoch',epoch);store:flush()
+                end
+                assert(reader.link:onGoBackLink(true),'a later book overwrote this book’s verified return')
+                if index==2 then
+                    before_refresh=snapshot()
+                    local host=reader.weread
+                    local same_point=json.decode(json.encode(assert(saved_return.read(host,pair[1]))))
+                    assert(saved_return.remember(host,host.settings:get_auth_scope(),host.library_db:accountKey(),same_point))
+                end
+            end)
+            if index==2 then
+                add(function()
+                    if not arrived(pair[3]) then return false end
+                    local position=snapshot()
+                    assert(position.pos==before_refresh.pos and position.xpointer==before_refresh.xpointer,
+                        'the oldest return replayed while a new cross-file receipt was being saved')
+                    assert(reader.link:onGoBackLink(true),'the latest receipt was consumed by an outdated operation')
+                end)
+            end
+            add(function()
+                if not arrived(pair[2]) then return false end
+                local position,original=snapshot(),expected[index]
+                assert(position.pos==original.pos and position.xpointer==original.xpointer,
+                    'return lost the specific book’s original text or viewport')
+                assert(not reader.weread.progress_sync.verified and not saved_return.read(reader.weread,pair[1]))
+                if index==1 then assert(saved_return.read(reader.weread,pairs_to_open[2][1]),'consuming the first book erased the second') end
+                close_reader(pair[2])
+            end)
+        end
+        add(function()
+            write('chapter-link-return-result.json',{result='PASS',fresh_process=true,exact_pixels=true,
+                native_history_priority=true,invalidated_auth_refused=true,foreign_account_refused=true,
+                consumed=true,independent_books=true,legacy_migrated=true,replaced_receipt_refused=true,offline_requests=0})
+        end)
+    end
+elseif return_mode=='save' then
     local tap_from_origin=steps[2]
     steps={steps[1],steps[2],function()
         if not arrived(target_path) then return false end
         assert(reader.rolling.xpointer=='#_doc_fragment_0_ note')
         if imported_return then
-            local saved=assert(require('weread.lib.chapter_link_return').read(reader.weread))
+            local saved=assert(require('weread.lib.chapter_link_return').read(reader.weread,book.bookId))
             assert(saved.version==0 and saved.origin.archive_sha256 and saved.arrival.archive_sha256)
             source_point.mixed_version_refused=receipts.mixed_version_refused
         end
@@ -222,7 +336,7 @@ if return_mode=='save' then
         end)
         table.insert(steps,3,function()
             if not arrived(known_path) then return false end
-            assert(not require('weread.lib.chapter_link_return').read(reader.weread),'mixed version created a saved return')
+            assert(not require('weread.lib.chapter_link_return').read(reader.weread,book.bookId),'mixed version created a saved return')
             receipts.mixed_version_refused=true
             assert(reader.link:onGoBackLink(true),'mixed versions lost ordinary in-session Back')
         end)
@@ -257,13 +371,13 @@ elseif return_mode=='reopen' then
         steps[#steps+1]=function()
             if not arrived(target_path) then return false end
             before=snapshot()
-            undo=modify(assert(saved_return.read(reader.weread)))
+            undo=modify(assert(saved_return.read(reader.weread,book.bookId)))
             assert(reader.link:onGoBackLink(true),'offline Back guard was not exercised')
         end
         steps[#steps+1]=function()
             if not arrived(target_path) then return false end
             local after=snapshot()
-            assert(after.xpointer==before.xpointer and after.pos==before.pos and saved_return.read(reader.weread),name)
+            assert(after.xpointer==before.xpointer and after.pos==before.pos and saved_return.read(reader.weread,book.bookId),name)
             undo();receipts[name]=true
         end
     end
@@ -326,7 +440,7 @@ elseif return_mode=='reopen' then
         local actual=snapshot();assert(actual.mode=='scroll' and actual.pos==source_point.pos
             and actual.xpointer==source_point.xpointer,'fresh process lost the original text or pixel')
         assert(not reader.weread.progress_sync.verified,'restoring offline Back granted cloud verification')
-        assert(not saved_return.read(reader.weread),'successful Back left an old return behind')
+        assert(not saved_return.read(reader.weread,book.bookId),'successful Back left an old return behind')
         receipts.result,receipts.fresh_process,receipts.exact_pixels='PASS',true,true
         receipts.native_history_priority,receipts.invalidated_auth_refused=true,true
         receipts.missing_and_replaced_origin_refused,receipts.consumed,receipts.offline_requests=true,true,0
