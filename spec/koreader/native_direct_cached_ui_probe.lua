@@ -1,18 +1,40 @@
 -- Fresh KOReader process: choose a saved chapter without credentials or network.
 require('jit').off();require('ffi').log=function() end;require('setupkoenv')
 assert(os.getenv('WEREAD_SYNTHETIC')=='1')
-package.path=assert(arg[1])..'/?.lua;'..package.path
+package.path=(os.getenv('WEREAD_TEST_NATIVE_DIRECT_PLUGIN') or assert(arg[1]))..'/?.lua;'..package.path
 assert(dofile(arg[1]..'/spec/koreader/offline_network_guard.lua')())
 G_reader_settings=require('luasettings'):wrap({});G_defaults=require('luadefaults'):open()
 local Device=require('device');require('document/canvascontext'):init(Device)
 local UI=require('ui/uimanager');local socket=require('socket');local home=assert(os.getenv('KO_HOME'))
-local test=assert(arg[2]);local path=assert(arg[3]);local scope={vid=test=='other' and '87654321' or '12345678',epoch=1}
+local test=assert(arg[2]);local path=assert(arg[3])
+local scope={vid=(test=='other' or test=='other-missing-index') and '87654321' or '12345678',epoch=1}
 local settings={data_dir=home,cache_dir=home,get=function(_,_,default) return default end,
     get_auth_scope=function() return scope end,auth_scope_matches=function(_,value) return value==scope end}
 local Access=require('weread.lib.native_read_access')
 Access.capture=function() return nil end
 local client=require('weread.lib.client'):new(settings)
 client.request=function() error('offline lookup attempted a network request') end
+local Cache=require('weread.lib.native_direct_cache')
+local json=require('json')
+local recent_path=home..'/synthetic-native-index-recent.json'
+if test=='capture-index-recent' then
+    local entry=assert(Cache.identify(settings,scope.vid,path,function() return true end))
+    local current=os.time()
+    local file=assert(io.open(recent_path,'wb'))
+    assert(file:write(json.encode{book_id=entry.book_id,home_recent_at=current,
+        home_recent_account=require('weread.lib.crypto').sha256_hex('weread-library:'..scope.vid):sub(1,20),
+        native_home_resume={at=current,entry=entry}}) and file:close())
+    print('WEREAD_DIRECT_CACHED_UI='..json.encode{ok=true,case=test,network_blocked=true})
+    return
+elseif test=='legacy-index-recent' or test=='legacy-index-wrong-account' then
+    local file=assert(io.open(recent_path,'rb'))
+    local record=json.decode(assert(file:read('*a')));assert(file:close())
+    if test=='legacy-index-wrong-account' then record.home_recent_account=string.rep('0',20) end
+    settings.get_book=function(_,id) if id==record.book_id then return record end end
+elseif test=='missing-index-library' then
+    local rows,complete=Cache.list_books(settings,scope.vid,nil,function() return true end)
+    assert(complete and #rows==1 and rows[1].book_id=='42','Downloaded books did not recover the missing index')
+end
 local Common=require('weread.ui.common')
 local host={settings=settings,client=client,discovery_epoch=1,_reader_session_gen=1,
     library_db={accountKey=function() return scope.vid end},ui={},isNetworkConnected=function() return false end,
@@ -37,7 +59,9 @@ local label=test=='normal' and 'Read E-Ink chapter' or 'Read saved E-Ink chapter
 for _,button in ipairs(detail._action_buttons) do if button.text==tr(label) then action=button end end
 assert(action and action.enabled~=false);action.callback()
 wait(function() return host.message or host._native_direct_reading and host._native_direct_reading.menu end)
-if test=='other' or test=='bad-entry' then
+if test=='other' or test=='bad-entry' or test=='other-missing-index' or test=='missing-index-bad-recovery'
+    or test=='missing-index-bad-receipt' or test=='missing-index-bad-archive'
+    or test=='legacy-index-no-proof' or test=='legacy-index-wrong-account' then
     assert(host.message==tr('No usable saved E-Ink chapters for this book and account. Existing files are kept.') and not host.opened)
 else
     local ctx=assert(host._native_direct_reading)

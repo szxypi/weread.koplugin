@@ -13,7 +13,11 @@ local RETIRING='.native-cleanup'
 local RENDER='OEBPS/text/chapter.xhtml'
 local RENDER_LIMIT=8*1024*1024
 local ENTRY_LIMIT=16384
+local RECOVERY='entry-recovery.txt'
+local RECOVERY_LIMIT=ENTRY_LIMIT+512
+local RECOVERY_BUDGET=2*M.MAX_FILE
 M.RETIRING=RETIRING
+M.RECOVERY=RECOVERY
 
 local function fs()
     local ok,lfs=pcall(require,'libs/libkoreader-lfs')
@@ -54,12 +58,13 @@ local function directory(lfs,parent,name)
     if not attr or attr.mode~='directory' then return nil end
     return path
 end
-local function digest_file(lfs,path)
+local function digest_file(lfs,path,current)
     local attr=mode(lfs,path)
     if not attr or attr.mode~='file' or attr.size<1 or attr.size>M.MAX_FILE then return nil end
     local file=io.open(path,'rb');if not file then return nil end
     local size,chain=0,Crypto.sha256_hex('native-direct-file-v1')
     while true do
+        if current and not current() then file:close();return nil end
         local bytes,err=file:read(CHUNK)
         if err then file:close();return nil end
         if not bytes then break end
@@ -117,29 +122,12 @@ local function verify_archive(lfs,path,wanted,expected_size,expected_digest)
     local stamp=file_stamp(mode(lfs,path))
     if not stamp then return nil end
     local size,digest=digest_file(lfs,path)
-    if size and (not expected_size or tostring(size)==expected_size and digest==expected_digest)
+    if size and (not expected_size or size==expected_size and digest==expected_digest)
         and Archive.verify_members(path,wanted,true) and file_stamp(mode(lfs,path))==stamp then
         return {archive=stamp,size=size,digest=digest}
     end
 end
 
-local function verified(lfs,dir,path,key,wanted)
-    local receipt_path=dir..'/receipt.txt'
-    local attr=mode(lfs,receipt_path)
-    if not attr or attr.mode~='file' or attr.size>256 then return false end
-    local receipt_stamp=file_stamp(attr)
-    if not receipt_stamp then return false end
-    local file=io.open(receipt_path,'rb');if not file then return false end
-    local text,err=file:read(257);local closed=file:close()
-    if err or not closed or not text then return false end
-    local saved_key,size,digest=text:match('^native%-direct%-v1\ncontent=([a-f0-9]+)\nsize=(%d+)\ndigest=([a-f0-9]+)\n$')
-    if saved_key~=key or not size or #digest~=64 then return false end
-    local proof=verify_archive(lfs,path,wanted,size,digest)
-    if proof then
-        proof.receipt=receipt_stamp
-        return proof
-    end
-end
 
 local function sync_file(path)
     local file=io.open(path,'rb');if not file then return false end
@@ -294,9 +282,8 @@ function M.read_raw_source(file,entry,format)
         or not raw or Crypto.sha256_hex(raw)~=entry.source_sha256 then return nil end
     return raw
 end
-local function read_entry(lfs,dir,key,copy,book_id,account,chapter_set)
-    local raw=read_file(lfs,dir..'/entry.txt',ENTRY_LIMIT)
-    if not raw then return nil end
+local function decode_entry(raw,key,copy,book_id,account,chapter_set)
+    if not raw or #raw>ENTRY_LIMIT then return nil end
     local payload,checksum=raw:match('^(.-)entry_digest=([a-f0-9]+)\n$')
     if not payload or not hash(checksum) then return nil end
     local schema,owner,book,uid,version,index,title,missing,text_digest,source,extra=payload:match('^native%-direct%-entry%-v([12])\nowner=([a-f0-9]+)\nbook=([^\n]+)\nchapter=([^\n]+)\nversion=(%d+)\nindex=([^\n]+)\ntitle=([^\n]*)\nmissing=(%d+)\ntext=([a-f0-9]+)\nsource=([a-f0-9]+)\n(.*)$')
@@ -317,6 +304,35 @@ local function read_entry(lfs,dir,key,copy,book_id,account,chapter_set)
     end
     if not valid_entry(entry,book_id or entry.book_id,account) or entry_payload(entry)~=payload then return nil end
     return entry
+end
+local function read_entry(lfs,dir,key,copy,book_id,account,chapter_set)
+    return decode_entry(read_file(lfs,dir..'/entry.txt',ENTRY_LIMIT),key,copy,book_id,account,chapter_set)
+end
+local function encoded_entry(entry)
+    local payload=entry_payload(entry)
+    return payload..'entry_digest='..Crypto.sha256_hex(payload)..'\n'
+end
+
+local function read_recovery(lfs,dir,key,copy,book_id,account,chapter_set)
+    local raw=read_file(lfs,dir..'/'..RECOVERY,RECOVERY_LIMIT)
+    local body,checksum
+    if raw then body,checksum=raw:match('^(.-)recovery_digest=([a-f0-9]+)\n$') end
+    if not body or not hash(checksum) or Crypto.sha256_hex(body)~=checksum then return end
+    local saved_key,saved_copy,archive,encoded=body:match(
+        '^native%-direct%-recovery%-v1\ncontent=([a-f0-9]+)\ncopy=(%d+)\narchive=([a-f0-9]+)\n(.+)$')
+    if saved_key~=key or saved_copy~=tostring(copy) or not hash(archive) then return end
+    local entry=decode_entry(encoded,key,copy,book_id,account,chapter_set)
+    if entry then return entry,archive end
+end
+
+local function publish_recovery(lfs,dir,entry,archive)
+    local path=dir..'/'..RECOVERY
+    if mode(lfs,path) or mode(lfs,path..'.part') then return end
+    local body=('native-direct-recovery-v1\ncontent=%s\ncopy=%d\narchive=%s\n'):format(entry.key,entry.copy,archive)
+        ..encoded_entry(entry)
+    if publish_sidecar(path,body..'recovery_digest='..Crypto.sha256_hex(body)..'\n') then
+        sync_directory(dir)
+    end
 end
 local function ref_payload(entry)
     return table.concat({'native-direct-catalog-v1','owner='..entry.owner,'book='..entry.book_id,
@@ -374,7 +390,7 @@ local function publish_entry(lfs,dir,entry,account,prepare)
     local path=dir..'/entry.txt'
     if mode(lfs,path) or mode(lfs,path..'.part') or not prepare(false) then return false end
     local payload=entry_payload(entry)
-    if not publish_sidecar(path,payload..'entry_digest='..Crypto.sha256_hex(payload)..'\n') then return false end
+    if not publish_sidecar(path,encoded_entry(entry)) then return false end
     if not sync_directory(dir) then os.remove(path);return false end
     local saved=read_entry(lfs,dir,entry.key,entry.copy,entry.book_id,account)
     return saved and entry_payload(saved)==payload and saved or nil
@@ -447,6 +463,120 @@ local function is_chapter_file(attr)
     return attr and attr.mode=='file' and attr.size>0 and attr.size<=M.MAX_FILE
 end
 
+local function matching_receipt(lfs,dir,key)
+    local receipt=read_file(lfs,dir..'/receipt.txt',256)
+    local saved,size,digest
+    if receipt then saved,size,digest=receipt:match('^native%-direct%-v1\ncontent=([a-f0-9]+)\nsize=(%d+)\ndigest=([a-f0-9]+)\n$') end
+    local bytes=tonumber(size)
+    if saved==key and NativeProtocol.integer(bytes,1,M.MAX_FILE) and tostring(bytes)==size and hash(digest) then
+        return bytes,digest
+    end
+end
+
+local function verified(lfs,dir,path,key,wanted)
+    local receipt_path=dir..'/receipt.txt'
+    local stamp=file_stamp(mode(lfs,receipt_path))
+    if not stamp then return end
+    local size,digest=matching_receipt(lfs,dir,key)
+    if not size then return end
+    local proof=verify_archive(lfs,path,wanted,size,digest)
+    if proof and file_stamp(mode(lfs,receipt_path))==stamp then
+        proof.receipt=stamp
+        return proof
+    end
+end
+
+local function recovery_context(settings,current)
+    return {settings=settings,current=current,remaining=RECOVERY_BUDGET,copies=32,recent={}}
+end
+
+local function legacy_recovery(lfs,book_dir,dir,book_id,account,key,copy,repair)
+    if not book_id then
+        local catalog=read_file(lfs,dir..'/catalog.txt',1024)
+        book_id=catalog and catalog:match('\nbook=([^\n]+)\n')
+    end
+    if not book_id or NativeProtocol.id(book_id)~=book_id or type(repair.settings.get_book)~='function'
+        or book_dir:match('[^/]+$')~=Crypto.sha256_hex('native-direct-book\0'..book_id) then return end
+    local entry=repair.recent[book_id]
+    if entry==nil then
+        local book=repair.settings:get_book(book_id)
+        local owner=Crypto.sha256_hex('weread-library:'..account):sub(1,20)
+        local saved=type(book)=='table' and book.native_home_resume
+        entry=false
+        if type(saved)=='table' and type(saved.at)=='number' and saved.at==book.home_recent_at
+            and tostring(book.book_id or book.bookId)==book_id
+            and (book.bookId==nil or tostring(book.bookId)==book_id)
+            and book.home_recent_account==owner and (not book._library_account_key or book._library_account_key==owner)
+            and valid_entry(saved.entry,book_id,account) and hash(saved.entry.file_id) then
+            entry=saved.entry
+        end
+        repair.recent[book_id]=entry
+    end
+    if entry and entry.key==key and entry.copy==copy then return entry end
+end
+
+local function repair_entry(lfs,book_dir,dir,key,copy,book_id,account,repair,chapter_set)
+    local index,receipt,recovery=dir..'/entry.txt',dir..'/receipt.txt',dir..'/'..RECOVERY
+    if mode(lfs,index) or mode(lfs,index..'.part') or repair.copies==0 or repair.current()~=true then return end
+    local receipt_stamp=file_stamp(mode(lfs,receipt))
+    local size,digest=matching_receipt(lfs,dir,key)
+    if not receipt_stamp or not size or size>repair.remaining then return end
+    local recovery_info=mode(lfs,recovery)
+    local recovery_stamp=file_stamp(recovery_info)
+    local entry
+    if recovery_info then
+        local bound
+        entry,bound=read_recovery(lfs,dir,key,copy,book_id,account,chapter_set)
+        if not recovery_stamp or bound~=digest then return end
+    else
+        entry=legacy_recovery(lfs,book_dir,dir,book_id,account,key,copy,repair)
+    end
+    if not entry or chapter_set and chapter_set[entry.chapter_uid]~=true
+        or book_dir:match('[^/]+$')~=Crypto.sha256_hex('native-direct-book\0'..entry.book_id) then return end
+    local path=dir..'/'..filename(entry.book_id,entry.chapter_uid)
+    local file=mode(lfs,path)
+    local archive_stamp=file_stamp(file)
+    local slot_directory=mode(lfs,dir)
+    if not archive_stamp or file.size~=size or not slot_directory or slot_directory.mode~='directory' then return end
+    local lease=M.acquire(repair.settings,account,entry.book_id)
+    if not lease then return end
+    local function current()
+        local fresh=mode(lfs,dir)
+        local now_recovery=mode(lfs,recovery)
+        return repair.current()==true and lease:owns() and fresh and fresh.mode=='directory'
+            and fresh.dev==slot_directory.dev and fresh.ino==slot_directory.ino
+            and not mode(lfs,dir..'/'..RETIRING) and not mode(lfs,index) and not mode(lfs,index..'.part')
+            and file_stamp(mode(lfs,path))==archive_stamp and file_stamp(mode(lfs,receipt))==receipt_stamp
+            and (recovery_info and file_stamp(now_recovery)==recovery_stamp or not recovery_info and not now_recovery)
+    end
+    local ok,saved=pcall(function()
+        if not current() then return end
+        repair.remaining=repair.remaining-size
+        repair.copies=repair.copies-1
+        local actual_bytes,actual_digest=digest_file(lfs,path,repair.current)
+        if actual_bytes~=size or actual_digest~=digest then return end
+        local identity=archive_identity(path,entry.book_id,entry.chapter_uid,entry.book_version,entry.text_digest)
+        if not identity or entry.file_id and identity.file_id~=entry.file_id or not current() then return end
+        return publish_entry(lfs,dir,entry,account,function()
+            return current() and sync_file(path) and sync_file(receipt) and sync_directory(dir) and current()
+        end)
+    end)
+    lease:release()
+    return ok and saved or nil
+end
+
+-- Cleanup keeps unknown sidecars intact. Recognize only a recovery record
+-- bound to this published entry and receipt.
+function M.recovery_matches(settings,account,entry)
+    if type(entry)~='table' or not valid_entry(entry,entry.book_id,account) then return false end
+    local lfs,parent=existing_book_dir(settings,account,entry.book_id)
+    if not lfs then return false end
+    local dir=parent..'/'..name_of(entry)
+    local recovered,archive=read_recovery(lfs,dir,entry.key,entry.copy,entry.book_id,account)
+    local _,digest=matching_receipt(lfs,dir,entry.key)
+    return recovered~=nil and archive==digest and entry_payload(recovered)==entry_payload(entry)
+end
+
 -- A bounded, account-scoped hint for shelf badges and filters. It is not an
 -- opening receipt: selected chapters still pass the complete Cache.open check.
 local function presence_path(book_dir)
@@ -455,10 +585,7 @@ local function presence_path(book_dir)
 end
 local function receipt_matches_file(lfs,dir,entry,file)
     if not is_chapter_file(file) then return false end
-    local receipt=read_file(lfs,dir..'/receipt.txt',256)
-    local key,size,digest
-    if receipt then key,size,digest=receipt:match('^native%-direct%-v1\ncontent=([a-f0-9]+)\nsize=(%d+)\ndigest=([a-f0-9]+)\n$') end
-    return key==entry.key and size==tostring(file.size) and hash(digest) or false
+    return matching_receipt(lfs,dir,entry.key)==file.size
 end
 local function candidate_present(lfs,book_dir,entry)
     local dir=book_dir..'/'..name_of(entry)
@@ -515,11 +642,12 @@ local function save_presence(...)
     return ok and result==true
 end
 
-local function read_list_entry(lfs,book_dir,name,book_id,account,selected_file,chapter_set)
+local function read_list_entry(lfs,book_dir,name,book_id,account,selected_file,chapter_set,repair)
     local key,suffix=name:match('^([a-f0-9]+)%-(%d+)$')
     if not key then key=name;suffix='0' end
     local copy=tonumber(suffix)
-    if not hash(key) or not copy or tostring(copy)~=suffix or copy>=M.MAX_COPIES then return nil end
+    if not hash(key) or not copy or tostring(copy)~=suffix or copy>=M.MAX_COPIES
+        or copy==0 and name~=key then return nil end
     local dir=book_dir..'/'..name
     local attr=mode(lfs,dir)
     -- The filename can rule out unrelated copies, but the entry must still
@@ -527,12 +655,14 @@ local function read_list_entry(lfs,book_dir,name,book_id,account,selected_file,c
     if not attr or attr.mode~='directory'
         or selected_file and not is_chapter_file(mode(lfs,dir..selected_file))
         or mode(lfs,dir..'/'..RETIRING) then return nil end
-    return read_entry(lfs,dir,key,copy,book_id,account,chapter_set),dir
+    local entry=read_entry(lfs,dir,key,copy,book_id,account,chapter_set)
+    if not entry and repair then entry=repair_entry(lfs,book_dir,dir,key,copy,book_id,account,repair,chapter_set) end
+    return entry,dir
 end
 
 -- Downloaded books only need one usable copy. Check the directory limit
 -- before reading entries, then stop at the first match without loading its catalog.
-local function find_presence(lfs,book_dir,account,book_id,current,book_hash)
+local function find_presence(lfs,book_dir,account,book_id,current,book_hash,repair)
     local ok,entry=pcall(function()
         if current()~=true then return false end
         local names={}
@@ -546,7 +676,7 @@ local function find_presence(lfs,book_dir,account,book_id,current,book_hash)
         if current()~=true then return false end
         for index,name in ipairs(names) do
             if index%32==0 and current()~=true then return false end
-            local entry=read_list_entry(lfs,book_dir,name,book_id,account)
+            local entry=read_list_entry(lfs,book_dir,name,book_id,account,nil,nil,repair)
             if entry and (not book_hash or Crypto.sha256_hex('native-direct-book\0'..entry.book_id)==book_hash)
                 and candidate_present(lfs,book_dir,entry) then return entry end
         end
@@ -583,6 +713,7 @@ function M.list_books(settings,account,known,current)
     if not lfs then return {},true end
     local excluded={}
     for id in pairs(known or {}) do excluded[Crypto.sha256_hex('native-direct-book\0'..id)]=true end
+    local repair=recovery_context(settings,current)
     local ok,entries=pcall(function()
         local names={}
         local visited=0
@@ -603,7 +734,7 @@ function M.list_books(settings,account,known,current)
                 local key,copy=presence_copy(lfs,book_dir)
                 local entry=presence_entry(lfs,book_dir,nil,account,key,copy)
                 if not entry or Crypto.sha256_hex('native-direct-book\0'..entry.book_id)~=book_hash then
-                    entry=find_presence(lfs,book_dir,account,nil,current,book_hash)
+                    entry=find_presence(lfs,book_dir,account,nil,current,book_hash,repair)
                     if entry and not known then save_presence(settings,account,entry.book_id,entry,current) end
                 end
                 if entry then rows[#rows+1]=entry end
@@ -629,14 +760,14 @@ function M.book_metadata(settings,account,entry,current)
     return {bookId=entry.book_id,title=display_field(opf,'title'),author=display_field(opf,'creator')}
 end
 
-local function scan_list_entries(lfs,book_dir,account,book_id,current,selected_file,chapter_set,visit)
+local function scan_list_entries(lfs,book_dir,account,book_id,current,selected_file,chapter_set,visit,repair)
     if type(current)~='function' or current()~=true then return false end
     local count=0
     for name in lfs.dir(book_dir) do
         if name~='.' and name~='..' and name~=OPERATION then
             count=count+1
             if count>M.MAX_ENTRIES or count%32==0 and current()~=true then return false end
-            local entry,dir=read_list_entry(lfs,book_dir,name,book_id,account,selected_file,chapter_set)
+            local entry,dir=read_list_entry(lfs,book_dir,name,book_id,account,selected_file,chapter_set,repair)
             if entry then visit(entry,dir) end
         end
     end
@@ -714,7 +845,7 @@ end
 
 -- List bounded metadata only; a selected file is fully checked by open(). A
 -- full listing also returns whether it found a copy, even if its marker failed to save.
--- Missing/corrupt sidecars and old pre-index files are left untouched.
+-- A missing publication marker can be rebuilt after archive verification.
 -- A single chapter uses its filename; a set is matched against entry records.
 -- Filters for a download task use the catalog reference and require a receipt
 -- with the matching file size before showing a saved chapter.
@@ -737,7 +868,7 @@ function M.list(settings,account,book_id,current,selection,matches)
                     if not matches or matches(entry) and receipt_matches_file(lfs,dir,entry,file) then rows[#rows+1]=entry end
                 end
             end
-        end)
+        end,recovery_context(settings,current))
         if not complete then return nil end
         table.sort(rows,function(a,b)
             if matches and a.catalog_order~=b.catalog_order then return (a.catalog_order or math.huge)<(b.catalog_order or math.huge) end
@@ -819,12 +950,10 @@ function M.begin_capacity(settings,account,book_id,current)
 end
 
 local function receipt_digest(lfs,dir,path,entry)
-    local receipt=read_file(lfs,dir..'/receipt.txt',256)
-    local key,size,digest
-    if receipt then key,size,digest=receipt:match('^native%-direct%-v1\ncontent=([a-f0-9]+)\nsize=(%d+)\ndigest=([a-f0-9]+)\n$') end
-    if key~=entry.key or not size or not hash(digest) then return nil end
+    local size,digest=matching_receipt(lfs,dir,entry.key)
+    if not size then return nil end
     local actual_size,actual_digest=digest_file(lfs,path)
-    if actual_size and tostring(actual_size)==size and actual_digest==digest then return digest end
+    if actual_size==size and actual_digest==digest then return digest end
 end
 
 local function same_file(first,actual)
@@ -1126,7 +1255,12 @@ function M.publish(settings,account,book,chapter,prepared,current,capacity)
         end)
         if not saved or not can_publish() then return nil end
         local result=published_copy(lfs,dir,path,proof,reused,saved,entry,identity_member.file_id,account)
-        if result then save_presence(settings,account,book.book_id,entry,can_publish) end
+        if result then
+            if lease and lease:owns() and can_publish() then
+                pcall(publish_recovery,lfs,dir,saved,proof.digest)
+            end
+            save_presence(settings,account,book.book_id,entry,can_publish)
+        end
         return result
     end
     for index=0,M.MAX_COPIES-1 do

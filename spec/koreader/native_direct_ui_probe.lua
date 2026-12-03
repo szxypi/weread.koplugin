@@ -1,7 +1,7 @@
 -- Real KOReader menu and subprocess, synthetic native HTTP, local-only EPUB.
 require('jit').off();require('ffi').log=function() end;require('setupkoenv')
 assert(os.getenv('WEREAD_SYNTHETIC')=='1')
-package.path=assert(arg[1])..'/?.lua;'..package.path
+package.path=(os.getenv('WEREAD_TEST_NATIVE_DIRECT_PLUGIN') or assert(arg[1]))..'/?.lua;'..package.path
 G_reader_settings=require('luasettings'):wrap({});G_defaults=require('luadefaults'):open()
 local Device=require('device');require('document/canvascontext'):init(Device)
 local json=require('json');local input=json.decode(assert(io.stdin:read('*a')))

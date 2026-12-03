@@ -2,7 +2,7 @@
 require('ffi').log=function() end
 require('setupkoenv')
 assert(os.getenv('WEREAD_SYNTHETIC')=='1')
-package.path=assert(arg[1])..'/?.lua;'..package.path
+package.path=(os.getenv('WEREAD_TEST_NATIVE_DIRECT_PLUGIN') or assert(arg[1]))..'/?.lua;'..package.path
 assert(dofile(arg[1]..'/spec/koreader/offline_network_guard.lua')())
 G_reader_settings=require('luasettings'):wrap({})
 G_defaults=require('luadefaults'):open()

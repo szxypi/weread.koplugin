@@ -10,11 +10,12 @@ from pathlib import Path
 import subprocess
 import tempfile
 import threading
+from run_persistent_ui_probe import extract_candidate
 from test_native_chapter_source_runtime import Handler
 
 REPO = Path(__file__).resolve().parent.parent
 
-def run(runtime):
+def run(runtime, candidate=None, index_recovery_only=False):
     server=ThreadingHTTPServer(('127.0.0.1',0),Handler)
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
     try:
@@ -24,6 +25,10 @@ def run(runtime):
                 env=dict(os.environ,KO_HOME=root,XDG_RUNTIME_DIR=str(xdg),LD_LIBRARY_PATH=str(runtime/'libs'),
                     SDL_VIDEODRIVER='dummy',EMULATE_READER='1',EMULATE_BW_SCREEN='1',EMULATE_BB_TYPE='BB8',
                     EMULATE_READER_W=str(width),EMULATE_READER_H=str(height),EMULATE_READER_DPI=str(dpi),WEREAD_SYNTHETIC='1')
+                if candidate:
+                    plugins = Path(root) / 'plugins'
+                    extract_candidate(candidate, plugins)
+                    env['WEREAD_TEST_NATIVE_DIRECT_PLUGIN'] = str(plugins / 'weread.koplugin')
                 payload=dict(credentials=dict(vid='12345678',accessToken='synthetic-access',
                     refreshToken='synthetic-refresh',deviceId='eink334691225'+'0'*19),
                     mock_endpoint='http://127.0.0.1:'+str(server.server_port))
@@ -40,6 +45,24 @@ def run(runtime):
                 assert len(server.paths)==6 and not server.leaked and server.catalog_valid and server.download_valid
                 entry=path.parent/'entry.txt'
                 inode=path.stat().st_ino
+
+                def cached(case):
+                    requests = len(server.paths)
+                    process = subprocess.run(
+                        [str(runtime/'luajit'), str(REPO/'spec/koreader/native_direct_cached_ui_probe.lua'),
+                         str(REPO), case, str(path), '1' if missing else '0'],
+                        env=env, cwd=runtime, text=True, capture_output=True, timeout=120)
+                    if process.returncode:
+                        raise AssertionError(process.stdout[-5000:] + process.stderr[-5000:])
+                    marker = 'WEREAD_DIRECT_CACHED_UI='
+                    frames = [line for line in process.stdout.splitlines() if line.startswith(marker)]
+                    assert len(frames) == 1
+                    assert json.loads(frames[0][len(marker):]) == dict(ok=True, case=case, network_blocked=True)
+                    assert len(server.paths) == requests
+
+                verify_index_recovery(path, cached)
+                if index_recovery_only:
+                    continue
                 entry.unlink()
                 retry=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_ui_probe.lua'),str(REPO)],
                     input=json.dumps(payload),text=True,env=env,cwd=runtime,capture_output=True,timeout=150)
@@ -89,10 +112,56 @@ def run(runtime):
                 lines=[line for line in offline.stdout.splitlines() if line.startswith(marker)]
                 assert len(lines)==1 and json.loads(lines[0][len(marker):])==dict(
                     ok=True,network_blocked=True,web_coordinates=False,manual_time_blocked=True,missing_images=int(missing))
-        print('PASS: native chapter menu, background preparation and offline reader at both sizes')
+        suite = 'missing native chapter indexes' if index_recovery_only else 'native chapter menus and offline reader'
+        print(f'PASS: {suite} at both sizes')
     finally:
         server.shutdown();server.server_close();thread.join()
 
-if __name__=='__main__':
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--koreader',type=Path,required=True)
-    run(parser.parse_args().koreader.resolve())
+def verify_index_recovery(path, cached):
+    entry = path.parent / 'entry.txt'
+    backup = path.parent / 'entry-recovery.txt'
+    receipt = path.parent / 'receipt.txt'
+    index, recovery, original_receipt, archive = (file.read_bytes() for file in (entry, backup, receipt, path))
+    archive_inode = path.stat().st_ino
+    cached('capture-index-recent')
+
+    for case in ('missing-index', 'missing-index-library'):
+        entry.unlink()
+        cached(case)
+        assert entry.read_bytes() == index
+        assert path.stat().st_ino == archive_inode and path.read_bytes() == archive
+
+    entry.unlink()
+    for file, original, damaged, case in (
+        (backup, recovery, recovery + b'corrupt', 'missing-index-bad-recovery'),
+        (receipt, original_receipt, original_receipt + b'corrupt', 'missing-index-bad-receipt'),
+        (path, archive, archive[:-1] + bytes([archive[-1] ^ 1]), 'missing-index-bad-archive'),
+    ):
+        file.write_bytes(damaged)
+        cached(case)
+        assert not entry.exists() and file.read_bytes() == damaged
+        file.write_bytes(original)
+
+    account_dir = path.parents[2]
+    foreign = account_dir.parent / hashlib.sha256(b'native-direct-account\0' + b'87654321').hexdigest()
+    shutil.copytree(account_dir, foreign)
+    cached('other-missing-index')
+    assert not (foreign / entry.relative_to(account_dir)).exists() and not entry.exists()
+    shutil.rmtree(foreign)
+
+    backup.unlink()
+    cached('legacy-index-no-proof')
+    cached('legacy-index-wrong-account')
+    assert not entry.exists()
+    cached('legacy-index-recent')
+    assert entry.read_bytes() == index
+    backup.write_bytes(recovery)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--koreader', type=Path, required=True)
+    parser.add_argument('--candidate', type=Path)
+    parser.add_argument('--index-recovery-only', action='store_true')
+    args = parser.parse_args()
+    run(args.koreader.resolve(), args.candidate, args.index_recovery_only)

@@ -36,7 +36,7 @@ local function valid(record,vid,book,folder)
     for key in pairs(record) do if not allowed[key] then return false end end
     local expected=epub(book,record.chapter)
     local paths={['entry.txt']=true,['receipt.txt']=true,['catalog.txt']=true,['native-source.txt']=true,
-        [Cache.PLAIN_SOURCE]=true,[expected]=true}
+        [Cache.PLAIN_SOURCE]=true,[Cache.RECOVERY]=true,[expected]=true}
     for key,value in pairs(record.files) do
         if not paths[key] or type(value)~='string' or #value>128
             or not value:match('^[%d%.eE+%-]+:[%d%.eE+%-]+:[%d%.eE+%-]+:[%d%.eE+%-]+$') then return false end
@@ -66,9 +66,9 @@ local function entries(dir,allowed,partial)
     if not partial then for item in pairs(allowed) do if not found[item] then return nil end end end
     return found
 end
-local function snapshot(dir,book,chapter)
+local function snapshot(dir,book,chapter,recovery)
     local permitted={['entry.txt']=true,['receipt.txt']=true,['catalog.txt']=true,['native-source.txt']=true,
-        [Cache.PLAIN_SOURCE]=true,[epub(book,chapter)]=true}
+        [Cache.PLAIN_SOURCE]=true,[Cache.RECOVERY]=recovery,[epub(book,chapter)]=true}
     local result={}
     for item in fs().dir(dir) do
         if item~='.' and item~='..' then
@@ -308,7 +308,9 @@ function M.scan(settings,vid,book,owner,codec,current,lease)
         local opened=Cache.open(settings,vid,book,entry,current)
         local clear,md5
         if opened then local value,_,finger=Protect.no_sidecars(opened.path);clear,md5=value,finger end
-        local files=opened and snapshot(dir,book,entry.chapter_uid)
+        local recovery=opened and fs().symlinkattributes(dir..'/'..Cache.RECOVERY)
+            and Cache.recovery_matches(settings,vid,entry)
+        local files=opened and snapshot(dir,book,entry.chapter_uid,recovery)
         local record=opened and {schema=1,owner=entry.owner,book=book,chapter=entry.chapter_uid,key=entry.key,
             copy=entry.copy,file_id=opened.file_id,md5=md5,files=files}
         if info and info.mode=='directory' and record and valid(record,vid,book,folder) and clear==true
@@ -376,7 +378,8 @@ function M.step(settings,codec,plan,lease,index,current)
     end
     local stored=marker(codec,dir,plan.vid,plan.book,item.folder)
     if not stored or signature(stored)~=signature(item.record) then return false,'changed' end
-    local order={epub(plan.book,item.record.chapter),'native-source.txt',Cache.PLAIN_SOURCE,'catalog.txt','receipt.txt','entry.txt'}
+    local order={epub(plan.book,item.record.chapter),'native-source.txt',Cache.PLAIN_SOURCE,'catalog.txt',Cache.RECOVERY,
+        'receipt.txt','entry.txt'}
     for _,file in ipairs(order) do
         if item.record.files[file] then
             local attr,_,errno=fs().symlinkattributes(dir..'/'..file)
