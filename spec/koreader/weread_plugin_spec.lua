@@ -38,12 +38,19 @@ describe("WeRead plugin integration", function()
 
     it("opens a local book and blocks live requests even with legacy credentials", function()
         local DataStorage = require("datastorage")
-        local profile = assert(os.getenv("WEREAD_INTEGRATION_PROFILE"))
-        assert.equals(profile, DataStorage:getDataDir())
         local lfs = require("libs/libkoreader-lfs")
-        assert.is_nil(lfs.attributes(profile .. "/settings/weread.lua"))
-        assert.is_nil(lfs.attributes(profile .. "/settings/weread.lua.old"))
-        assert.is_nil(lfs.attributes(profile .. "/settings/weread-environment.lua"))
+        -- The pinned Busted runner recreates this profile and sets KO_HOME.
+        local profile = lfs.currentdir() .. "/spec/run"
+        assert.equals(profile, os.getenv("KO_HOME"))
+        assert.equals(profile, DataStorage:getDataDir())
+        assert.equals(profile, DataStorage:getFullDataDir())
+        local settings_dir = profile .. "/settings"
+        assert.is_nil(lfs.attributes(settings_dir .. "/weread.lua"))
+        assert.is_nil(lfs.attributes(settings_dir .. "/weread.lua.old"))
+        assert.is_nil(lfs.attributes(settings_dir .. "/weread-environment.lua"))
+        if not lfs.attributes(settings_dir, "mode") then
+            assert(lfs.mkdir(settings_dir))
+        end
 
         local http = require("socket.http")
         local https = require("ssl.https")
