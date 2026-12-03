@@ -1,4 +1,4 @@
--- The most recent verified chain of offline Back destinations per book.
+-- Bounded, verified offline chapter-link history per book.
 local Access=require('weread.lib.read_access')
 local Identity=require('weread.lib.book_file_identity')
 local M={}
@@ -98,37 +98,60 @@ local function same(left,right)
     return true
 end
 
-local function connected(newer,older)
-    local source,arrival=newer.origin,older.arrival
-    return newer.book_id==older.book_id and newer.version==older.version and newer.catalog==older.catalog
-        and newer.catalog_kind==older.catalog_kind and source.path==arrival.path and source.uid==arrival.uid
-        and source.file_id==arrival.file_id and source.sha256==arrival.sha256
-        and source.archive_sha256==arrival.archive_sha256 and source.native==arrival.native
-        and same(source.combined,arrival.combined)
+local function same_scope(left,right)
+    return left.book_id==right.book_id and left.version==right.version and left.catalog==right.catalog
+        and left.catalog_kind==right.catalog_kind
+end
+
+local function same_file(source,arrival)
+    return source.path==arrival.path and source.uid==arrival.uid and source.file_id==arrival.file_id
+        and source.sha256==arrival.sha256 and source.archive_sha256==arrival.archive_sha256
+        and source.native==arrival.native and same(source.combined,arrival.combined)
         -- KOReader can change ctime when touching the file's access time.
         and source.stamp:match('^(.+):')==arrival.stamp:match('^(.+):')
 end
 
-local function record(scope,account,value)
-    local head=hop(scope,account,value)
-    if not head or value.previous==nil then return head end
-    local previous=value.previous
-    if type(previous)~='table' or #previous==0 or #previous>=MAX_HOPS then return end
-    local length,count=#previous,0
-    for index in pairs(previous) do
+local function connected(newer,older)
+    return same_scope(newer,older) and same_file(newer.origin,older.arrival)
+end
+
+local function chain(scope,account,items,limit,head)
+    if type(items)~='table' or #items>limit then return end
+    local length,count=#items,0
+    for index in pairs(items) do
         if type(index)~='number' or index%1~=0 or index<1 or index>length then return end
         count=count+1
     end
     if count~=length then return end
-    local history,newer={},head
-    for index,item in ipairs(previous) do
-        local older=hop(scope,account,item)
-        if not older or item.previous~=nil or not connected(newer,older)
-            or older.revision and newer.revision and older.revision>=newer.revision then return end
-        history[index],newer=older,older
+    local result,prior={},head
+    for index,item in ipairs(items) do
+        local edge=hop(scope,account,item)
+        if not edge or item.previous~=nil or prior and not connected(prior,edge)
+            or head and edge.revision and prior.revision and edge.revision>=prior.revision then return end
+        result[index],prior=edge,edge
     end
-    head.previous=history
-    return head
+    return result
+end
+
+local function record(scope,account,value)
+    if type(value)~='table' then return end
+    local back,forward
+    if value.schema==1 then
+        local head=hop(scope,account,value)
+        if not head then return end
+        local tail=chain(scope,account,value.previous or {},MAX_HOPS-1,head)
+        if not tail or value.previous~=nil and #tail==0 then return end
+        back,forward=tail,{}
+        table.insert(back,1,head)
+    elseif value.schema==2 and revision(value.revision) then
+        back=chain(scope,account,value.back,MAX_HOPS)
+        forward=chain(scope,account,value.forward,MAX_HOPS)
+        if not back or not forward then return end
+    else return end
+    local before,after=back[1],forward[1]
+    if not (before or after) or (before or after).book_id~=value.book_id then return end
+    if before and after and (not same_scope(before,after) or not same_file(before.arrival,after.arrival)) then return end
+    return {schema=2,book_id=value.book_id,revision=value.revision,back=back,forward=forward}
 end
 
 local function read(library)
@@ -140,12 +163,12 @@ end
 local function entries(state)
     if state==nil then return {},0 end
     if type(state)~='table' then return end
-    if state.schema==1 then return {state},0 end -- A previous single-book receipt.
+    if state.schema==1 then return {state},revision(state.revision) and state.revision or 0 end
     if state.schema~=2 or not revision(state.revision) or type(state.books)~='table' or #state.books>MAX_BOOKS then return end
     local seen,count={},0
     for i,item in pairs(state.books) do
         if type(i)~='number' or i%1~=0 or i<1 or i>#state.books or type(item)~='table'
-            or item.schema~=1 or type(item.book_id)~='string' or not Access.display_book_id(item.book_id)
+            or item.schema~=1 and item.schema~=2 or type(item.book_id)~='string' or not Access.display_book_id(item.book_id)
             or seen[item.book_id] or item.revision~=nil and (not revision(item.revision) or item.revision>state.revision) then return end
         count=count+1;seen[item.book_id]=true
     end
@@ -159,9 +182,11 @@ function M.read(host,book_id)
     end
 end
 
-function M.load(host,current,raw)
+function M.load(host,current,raw,direction)
     if not current or not raw or not bound(host,current.auth,current.owner) then return end
-    local value=record(current.auth,current.owner,raw)
+    local history=record(current.auth,current.owner,raw)
+    local stack=history and history[direction or 'back']
+    local value=stack and stack[1]
     if value and value.book_id==current.book_id and value.version==current.book_version
         and value.arrival.path==current.path and value.arrival.file_id==current.file_id
         and (value.arrival.native==true)==(current.native~=nil)
@@ -188,37 +213,45 @@ local function change(host,scope,account,update)
     end
 end
 
-function M.remember(host,scope,account,value,expected)
+local function receipt(scope,account,value)
+    if not value then return end
     value.schema,value.account,value.vid,value.epoch,value.revision=1,account,scope.vid,scope.epoch,nil
-    local saved=hop(scope,account,value)
+    return hop(scope,account,value)
+end
+
+local function push(stack,edge)
+    if edge then table.insert(stack,1,edge) end
+    if #stack>MAX_HOPS then table.remove(stack) end
+end
+
+local function original_book(books,book_id)
+    for _,item in ipairs(books) do
+        if item.book_id==book_id then return item end
+    end
+end
+
+local function replace(books,book_id,current,scope,account)
+    local result={}
+    if current and (#current.back>0 or #current.forward>0) then result[1]=current end
+    for _,item in ipairs(books) do
+        if #result==MAX_BOOKS then break end
+        if item.book_id~=book_id and record(scope,account,item) then result[#result+1]=item end
+    end
+    return result
+end
+
+function M.remember(host,scope,account,value,expected)
+    local saved=receipt(scope,account,value)
     if not saved then return end
     return change(host,scope,account,function(books,next_revision)
-        saved.revision=next_revision
-        saved.previous=nil
-        local original
-        for _,item in ipairs(books) do
-            if item.book_id==saved.book_id then original=item;break end
-        end
+        local original=original_book(books,saved.book_id)
         -- Only extend the history that this reader saw before switching files.
         if expected~=nil and not same(original,expected or nil) then return end
         local older=record(scope,account,original)
-        if older and connected(saved,older) then
-            local tail=older.previous
-            older.previous=nil
-            saved.previous={older}
-            for index=1,math.min(#(tail or {}),MAX_HOPS-2) do
-                saved.previous[index+1]=tail[index]
-            end
-        end
-        local next_books={saved}
-        for _,item in ipairs(books) do
-            if #next_books==MAX_BOOKS then break end
-            if item.book_id~=saved.book_id then
-                local other=record(scope,account,item)
-                if other then next_books[#next_books+1]=other end
-            end
-        end
-        return next_books
+        local back=older and older.back[1] and connected(saved,older.back[1]) and older.back or {}
+        push(back,saved)
+        return replace(books,saved.book_id,{schema=2,book_id=saved.book_id,revision=next_revision,back=back,forward={}},
+            scope,account)
     end)
 end
 
@@ -226,28 +259,40 @@ function M.current(host,raw)
     return same(raw,M.read(host,raw.book_id))
 end
 
-function M.consume(host,scope,account,raw)
-    local previous=record(scope,account,raw)
-    if not previous then return end
+function M.move(host,scope,account,raw,direction,value)
+    local reverse=receipt(scope,account,value)
     return change(host,scope,account,function(books,next_revision)
-        local next_books,removed={},false
-        for _,item in ipairs(books) do
-            if item.book_id==previous.book_id then
-                local current=record(scope,account,item)
-                if not same(previous,current) then return end
-                removed=true
-                if current.previous then
-                    local latest,tail=current.previous[1],{}
-                    for index=2,#current.previous do tail[index-1]=current.previous[index] end
-                    latest.revision=next_revision
-                    latest.previous=#tail>0 and tail or nil
-                    next_books[#next_books+1]=latest
-                end
-            else
-                next_books[#next_books+1]=item
-            end
+        if not same(raw,original_book(books,raw.book_id)) then return end
+        local current=record(scope,account,raw)
+        local stack=current and current[direction]
+        local edge=stack and table.remove(stack,1)
+        if not edge then return end
+        local opposite=direction=='back' and 'forward' or 'back'
+        if reverse and connected(reverse,edge) and connected(edge,reverse) then
+            push(current[opposite],reverse)
+        else
+            -- Without a verified reverse edge, the other stack still starts
+            -- at the file that was just left.
+            current[opposite]={}
         end
-        if removed then return next_books end
+        current.revision=next_revision
+        return replace(books,raw.book_id,current,scope,account)
+    end)
+end
+
+function M.clear(host,scope,account,raw,direction)
+    return change(host,scope,account,function(books,next_revision)
+        if not same(raw,original_book(books,raw.book_id)) then return end
+        local current=record(scope,account,raw)
+        if not current then return end
+        if direction then
+            if not current[direction][1] then return end
+            current[direction]={}
+            current.revision=next_revision
+        else
+            current=nil
+        end
+        return replace(books,raw.book_id,current,scope,account)
     end)
 end
 

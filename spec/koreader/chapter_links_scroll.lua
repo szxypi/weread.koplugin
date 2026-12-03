@@ -5,6 +5,7 @@ local return_mode=os.getenv('WEREAD_TEST_CHAPTER_LINK_RETURN')
 local imported_return=os.getenv('WEREAD_TEST_CHAPTER_LINK_IMPORTED_RETURN')=='1'
 local multi_return=os.getenv('WEREAD_TEST_CHAPTER_LINK_MULTI_RETURN')=='1'
 local chain_return=os.getenv('WEREAD_TEST_CHAPTER_LINK_CHAIN_RETURN')=='1'
+local forward_return=os.getenv('WEREAD_TEST_CHAPTER_LINK_FORWARD_RETURN')=='1'
 require('setupkoenv')
 io.stdout:setvbuf('no')
 package.path = repo .. '/?.lua;' .. package.path
@@ -15,6 +16,7 @@ for key, value in pairs({ language='zh_CN', color_rendering=false, footnote_link
     tap_to_follow_links=true, copt_font_size=24, copt_view_mode=1, extra_plugin_paths={home .. '/plugins'} }) do
     G_reader_settings:saveSetting(key, value)
 end
+if forward_return and return_mode=='reopen' then G_reader_settings:saveSetting('opening_page_location_stack',true) end
 require('gettext').changeLang('zh_CN')
 require('ui/bidi').setup('zh_CN')
 local Device = require('device')
@@ -246,7 +248,99 @@ if chain_return then
         end,function()
             if not arrived(third_path) then return false end
             assert(reader.rolling.xpointer=='#_doc_fragment_0_ tail')
+            if forward_return then
+                scroll(reader.document:getPosFromXPointer('#_doc_fragment_0_ tail')+129)
+                expected[3]=snapshot()
+                assert(reader.link:onGoBackLink(true),'in-session Back could not leave the third chapter')
+            end
             write('chapter-link-return-origin.json',expected)
+            if not forward_return then reader:onClose(false) end
+        end}
+        if forward_return then
+            steps[#steps+1]=function()
+                if not arrived(target_path) then return false end
+                assert(snapshot().pos==expected[2].pos,'in-session Back changed the second chapter position')
+                reader:onClose(false)
+            end
+        end
+    elseif forward_return then
+        local earlier,point,next_item
+        steps={function()
+            local saved=assert(io.open(evidence..'/chapter-link-return-origin.json','rb'))
+            expected=json.decode(saved:read('*a'));assert(saved:close())
+            ReaderUI:showReader(target_path)
+        end,function()
+            if not arrived(target_path) then return false end
+            assert(#reader.link.forward_location_stack==0,'new reader retained in-memory Forward history')
+            reader.menu:setUpdateItemTable()
+            next_item=assert(require('ui/menusorter'):findById(reader.menu.tab_item_table,'go_to_next_location'))
+            assert(next_item.enabled_func(),'native Forward menu was disabled after restart')
+            local near=reader.document:getPosFromXPointer('#_doc_fragment_0_ note')
+            scroll(near-40)
+            local local_point=snapshot()
+            reader.link.forward_location_stack[1]=reader.link:getCurrentLocation()
+            scroll(near+120);next_item.callback()
+            assert(arrived(target_path) and reader.rolling.xpointer==local_point.xpointer,'native Forward lost priority')
+            local store=reader.weread.settings
+            local epoch=store:get('auth_epoch',0)
+            store:set('auth_epoch',epoch+1);store:flush()
+            assert(not next_item.enabled_func(),'expired authorization enabled Forward')
+            reader.link:onGoForwardLink()
+            assert(arrived(target_path),'expired authorization opened Forward')
+            store:set('auth_epoch',epoch);store:flush()
+            earlier=assert(saved_return.read(reader.weread,book.bookId))
+            point=snapshot()
+            assert(os.rename(third_path,third_path..'.original'))
+            assert(reader.link:onGoForwardLink(),'missing Forward copy was not checked')
+        end,function()
+            if not arrived(target_path) then return false end
+            local actual=snapshot()
+            assert(actual.xpointer==point.xpointer and actual.pos==point.pos and saved_return.current(reader.weread,earlier),
+                'missing Forward copy changed or consumed the current point')
+            local source=assert(io.open(third_path..'.original','rb'))
+            local replacement=assert(io.open(third_path,'wb'));assert(replacement:write(source:read('*a')))
+            assert(source:close());assert(replacement:close())
+            assert(reader.link:onGoForwardLink(),'replacement Forward copy was not checked')
+        end,function()
+            if not arrived(target_path) then return false end
+            local actual=snapshot()
+            assert(actual.xpointer==point.xpointer and actual.pos==point.pos and saved_return.current(reader.weread,earlier),
+                'replacement Forward copy changed or consumed the current point')
+            assert(os.rename(third_path..'.original',third_path))
+            next_item.callback()
+        end,function()
+            if not arrived(third_path) then return false end
+            local actual=snapshot()
+            assert(actual.xpointer==expected[3].xpointer and actual.pos==expected[3].pos,
+                'Forward lost the third chapter departure position')
+            local current=assert(saved_return.read(reader.weread,book.bookId))
+            assert(#current.back==2 and #current.forward==0,'Forward lost Back destinations')
+            assert(not reader.weread.progress_sync.verified,'offline Forward granted cloud progress verification')
+            assert(reader.link:onGoBackLink(true),'Forward did not restore Back to the middle chapter')
+        end,function()
+            if not arrived(target_path) then return false end
+            local current=assert(saved_return.read(reader.weread,book.bookId))
+            assert(#current.back==1 and #current.forward==1)
+            scroll(reader.document:getPosFromXPointer('#_doc_fragment_0_ note')-125)
+            point=snapshot()
+            tap()
+        end,function()
+            if not arrived(third_path) then return false end
+            local current=assert(saved_return.read(reader.weread,book.bookId))
+            assert(#current.back==2 and #current.forward==0 and current.back[1].location.xpointer==point.xpointer,
+                'new chapter link did not clear Forward and save its own departure')
+            assert(reader.link:onGoBackLink(true))
+        end,function()
+            if not arrived(target_path) then return false end
+            local before=assert(saved_return.read(reader.weread,book.bookId))
+            assert(#before.back==1 and #before.forward==1)
+            assert(reader.link:onGotoLink({xpointer='#_doc_fragment_0_ note'},false,false))
+            local current=assert(saved_return.read(reader.weread,book.bookId))
+            assert(#current.back==1 and #current.forward==0,'native link did not clear the durable Forward branch')
+            write('chapter-link-return-result.json',{result='PASS',fresh_process=true,exact_pixels=true,
+                native_history_priority=true,invalidated_auth_refused=true,missing_and_replaced_origin_refused=true,
+                consumed=true,persistent_chain=true,persistent_forward=true,native_menu_enabled=true,
+                new_branch_cleared_forward=true,native_branch_cleared_forward=true,offline_requests=0})
             reader:onClose(false)
         end}
     else
@@ -274,7 +368,7 @@ if chain_return then
             point=snapshot()
             assert(point.xpointer==expected[2].xpointer and point.pos==expected[2].pos,'Back lost the middle chapter position')
             earlier=assert(saved_return.read(reader.weread,book.bookId),'Back consumed the older hop instead of exposing it')
-            assert(earlier.origin.path==path and earlier.arrival.path==target_path)
+            assert(earlier.back[1].origin.path==path and earlier.back[1].arrival.path==target_path)
             assert(os.rename(path,path..'.original'))
             assert(reader.link:onGoBackLink(true),'missing earlier hop was not checked')
         end,function()
@@ -297,7 +391,7 @@ if chain_return then
             if not arrived(path) then return false end
             local actual=snapshot()
             assert(actual.xpointer==expected[1].xpointer and actual.pos==expected[1].pos,'Back lost the first chapter position')
-            assert(not reader.weread.progress_sync.verified and not saved_return.read(reader.weread,book.bookId))
+            assert(not reader.weread.progress_sync.verified and #saved_return.read(reader.weread,book.bookId).back==0)
             write('chapter-link-return-result.json',{result='PASS',fresh_process=true,exact_pixels=true,
                 native_history_priority=true,invalidated_auth_refused=true,missing_and_replaced_origin_refused=true,
                 consumed=true,persistent_chain=true,offline_requests=0})
@@ -330,7 +424,7 @@ elseif multi_return then
                 assert(reader.rolling.xpointer==anchor(pair[5]))
                 if index==1 then
                     -- Simulate the on-disk row written before support for multiple books.
-                    local original=assert(saved_return.read(reader.weread,pair[1]))
+                    local original=assert(saved_return.read(reader.weread,pair[1]).back[1])
                     original.revision=nil
                     assert(reader.weread.library_db:putProfileState('chapter_link_return_v1',original))
                 end
@@ -371,7 +465,7 @@ elseif multi_return then
                 if index==2 then
                     before_refresh=snapshot()
                     local host=reader.weread
-                    local same_point=json.decode(json.encode(assert(saved_return.read(host,pair[1]))))
+                    local same_point=json.decode(json.encode(assert(saved_return.read(host,pair[1]).back[1])))
                     assert(saved_return.remember(host,host.settings:get_auth_scope(),host.library_db:accountKey(),same_point))
                 end
             end)
@@ -389,7 +483,7 @@ elseif multi_return then
                 local position,original=snapshot(),expected[index]
                 assert(position.pos==original.pos and position.xpointer==original.xpointer,
                     'return lost the specific book’s original text or viewport')
-                assert(not reader.weread.progress_sync.verified and not saved_return.read(reader.weread,pair[1]))
+                assert(not reader.weread.progress_sync.verified and #saved_return.read(reader.weread,pair[1]).back==0)
                 if index==1 then assert(saved_return.read(reader.weread,pairs_to_open[2][1]),'consuming the first book erased the second') end
                 close_reader(pair[2])
             end)
@@ -406,7 +500,7 @@ elseif return_mode=='save' then
         if not arrived(target_path) then return false end
         assert(reader.rolling.xpointer=='#_doc_fragment_0_ note')
         if imported_return then
-            local saved=assert(require('weread.lib.chapter_link_return').read(reader.weread,book.bookId))
+            local saved=assert(require('weread.lib.chapter_link_return').read(reader.weread,book.bookId).back[1])
             assert(saved.version==0 and saved.origin.archive_sha256 and saved.arrival.archive_sha256)
             source_point.mixed_version_refused=receipts.mixed_version_refused
         end
@@ -488,7 +582,8 @@ elseif return_mode=='reopen' then
             assert(Content.save_catalog_cache(host.client,host.settings,book,changed))
             return function() assert(Content.save_catalog_cache(host.client,host.settings,book,chapters)) end
         end)
-        reject_import('changed_archive_refused',function(saved)
+        reject_import('changed_archive_refused',function(history)
+            local saved=history.back[1]
             local lfs=require('libs/libkoreader-lfs')
             local info=assert(lfs.attributes(path))
             local file=assert(io.open(path,'rb'))
@@ -527,7 +622,7 @@ elseif return_mode=='reopen' then
         local actual=snapshot();assert(actual.mode=='scroll' and actual.pos==source_point.pos
             and actual.xpointer==source_point.xpointer,'fresh process lost the original text or pixel')
         assert(not reader.weread.progress_sync.verified,'restoring offline Back granted cloud verification')
-        assert(not saved_return.read(reader.weread,book.bookId),'successful Back left an old return behind')
+        assert(#saved_return.read(reader.weread,book.bookId).back==0,'successful Back left an old return behind')
         receipts.result,receipts.fresh_process,receipts.exact_pixels='PASS',true,true
         receipts.native_history_priority,receipts.invalidated_auth_refused=true,true
         receipts.missing_and_replaced_origin_refused,receipts.consumed,receipts.offline_requests=true,true,0

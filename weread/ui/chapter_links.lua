@@ -287,7 +287,7 @@ local function frame(host,job,direction,index)
         combined=job.source_combined,
         location=NativePosition.capture(host.ui,job.from_xpointer),back=back,forward=forward}
 end
-local function remember_return(host,job,result,departing,book,expected)
+local function return_receipt(host,job,result,departing,book)
     local arrival=describe_reader(host,job,result.native,result.combined)
     local stamp=arrival and Open.active_file_stamp(host,arrival.path)
     if not stamp or not Open.matches_opened_file(arrival.path,result.target_stamp)
@@ -297,13 +297,13 @@ local function remember_return(host,job,result,departing,book,expected)
     local archives=result.import_return_archives
     if job.book_version==0 and (not archives or not import_return_claims(book,job,departing,
         {path=arrival.path,uid=result.target_uid})) then return end
-    Return.remember(host,job.auth,job.owner,{book_id=job.book_id,version=job.book_version,catalog=job.catalog,
+    return {book_id=job.book_id,version=job.book_version,catalog=job.catalog,
         catalog_kind=(kind=='native_sources' or kind=='download') and kind or 'regular',location=departing.location,
         origin={path=departing.path,uid=departing.uid,file_id=departing.file_id,sha256=departing.sha256,
             stamp=job.source_stamp,native=departing.native~=nil,combined=departing.combined,
             archive_sha256=archives and archives.source},
         arrival={path=arrival.path,uid=result.target_uid,file_id=arrival.file_id,sha256=result.target_sha256,
-            stamp=stamp,native=result.native~=nil,combined=result.combined,archive_sha256=archives and archives.target}},expected)
+            stamp=stamp,native=result.native~=nil,combined=result.combined,archive_sha256=archives and archives.target}}
 end
 local function open(host,job,result,book)
     local earlier=job.snapshot.previous_version
@@ -326,20 +326,15 @@ local function open(host,job,result,book)
     end
     job.source_sha256=result.source_sha256
     local departing=frame(host,job,job.direction,job.index)
-    local remember=not earlier and job.direction~='back'
+    local consumed=job.return_snapshot
+    local memory=job.memory_return
+    if memory and Open.matches_opened_file(job.path,memory.arrival.stamp)
+        and Open.matches_opened_file(result.target_path,memory.origin.stamp)
+        and (memory.version>0 or result.import_return_archives) then consumed=job.memory_return_snapshot end
+    local remember=not earlier and not consumed and job.direction~='back'
         and (job.book_version and job.book_version>0 or result.import_return_archives)
         and (job.native or job.book_version>=Identity.version(book.bookVersion)) and Open.active_file_stamp(host,job.path)
-    local previous=remember and (Return.read(host,job.book_id) or false)
-    local consumed=job.return_snapshot
-    if not consumed and job.direction=='back' then
-        local raw=Return.read(host,job.book_id)
-        local saved=Return.load(host,job,raw)
-        if saved and saved.origin.path==result.target_path and saved.origin.uid==result.target_uid
-            and saved.origin.file_id==result.target_file_id and saved.origin.sha256==result.target_sha256
-            and saved.location.xpointer==job.destination.location.xpointer
-            and Open.matches_opened_file(job.path,saved.arrival.stamp)
-            and Open.matches_opened_file(result.target_path,saved.origin.stamp) then consumed=raw end
-    end
+    local previous=(job.direction=='new' or remember) and (Return.read(host,job.book_id) or false)
     local sync=host.progress_sync
     if sync and not job.native then
         if not earlier and not (job.source_combined and job.source_combined.partial) then
@@ -401,8 +396,15 @@ local function open(host,job,result,book)
         end
         if applied then
             History.restore(reader.link,job.destination,job.direction,departing,reader.link:getCurrentLocation())
-            if remember then remember_return(next_host,job,result,departing,target_book,previous)
-            elseif consumed then Return.consume(next_host,job.auth,job.owner,consumed) end
+            local receipt=(consumed or remember) and return_receipt(next_host,job,result,departing,target_book)
+            if consumed then
+                Return.move(next_host,job.auth,job.owner,consumed,job.direction,receipt)
+            else
+                local saved=receipt and Return.remember(next_host,job.auth,job.owner,receipt,previous)
+                if not saved and job.direction=='new' and previous then
+                    Return.clear(next_host,job.auth,job.owner,previous,'forward')
+                end
+            end
         end
         if resume then
             local chapter=applied and resume.local_only and (not resume.preserve_only or resume.remember_partial_page) and {
@@ -851,9 +853,13 @@ local function prepare_local(host,job)
         Open.stamp(result.target_path)~=result.target_stamp
         or not Open.matches_opened_file(result.target_path,job.saved_return.origin.stamp))) then return end
     local saved=job.saved_return
-    if saved and saved.version==0 and result.kind=='ready' then
-        if import_archive_sha256(job.path,job.source_stamp)~=saved.arrival.archive_sha256
-            or import_archive_sha256(result.target_path,result.target_stamp)~=saved.origin.archive_sha256 then return end
+    local expected_archive=saved or job.memory_return
+    if expected_archive and expected_archive.version==0 and result.kind=='ready' then
+        local first=import_archive_sha256(job.path,job.source_stamp)
+        local second=import_archive_sha256(result.target_path,result.target_stamp)
+        if first==expected_archive.arrival.archive_sha256 and second==expected_archive.origin.archive_sha256 then
+            result.import_return_archives={source=first,target=second}
+        elseif saved then return end
     elseif not destination and result.kind=='ready' and job.book_version==0 and not job.native and not job.combined
         and not result.native and not result.combined and snapshot.kind~='download' and snapshot.kind~='native_sources' then
         result.import_return_archives=import_return_archives(job,book,result,archive)
@@ -895,20 +901,37 @@ local function start_check(host,current)
     run_local_check(host,job)
     return true
 end
+local function saved_history(host,direction)
+    local raw=Return.read(host,linked_book_id(host,host._chapter_links and host._chapter_links.native))
+    if not raw then return end
+    local current=describe_reader(host)
+    local saved=Return.load(host,current,raw,direction)
+    if not saved then return end
+    local stamp=Open.active_file_stamp(host,current.path)
+    if stamp and Open.matches_opened_file(current.path,saved.arrival.stamp) then
+        return saved,raw,current,stamp
+    end
+end
+
 local function go_history(host,direction)
     local target,index=History.candidate(host.ui.link,direction)
-    -- A native location in the stack belongs to ReaderLink, even without
-    -- a cross-file marker. Consult the saved return only at the end of Back.
-    if not target and (direction~='back' or index>=1) then return false end
-    local raw=not target and Return.read(host,linked_book_id(host,host._chapter_links and host._chapter_links.native))
-    if not target and not raw then return false end
-    local current=describe_reader(host)
-    if not current then return target~=nil end
-    if not target then
-        local saved=Return.load(host,current,raw)
+    -- A native location in either stack retains priority.
+    if not target and index>=1 then return false end
+    local current
+    if target then
+        current=describe_reader(host)
+        if not current then return true end
+        local raw=Return.read(host,current.book_id)
+        local saved=Return.load(host,current,raw,direction)
+        if saved and saved.origin.path==target.path and saved.origin.uid==target.uid
+            and saved.origin.file_id==target.file_id and saved.origin.sha256==target.sha256
+            and saved.location.xpointer==target.location.xpointer then
+            current.memory_return,current.memory_return_snapshot=saved,raw
+        end
+    else
+        local saved,raw,description,stamp=saved_history(host,direction)
         if not saved then return false end
-        local stamp=Open.active_file_stamp(host,current.path)
-        if not stamp or not Open.matches_opened_file(current.path,saved.arrival.stamp) then return false end
+        current=description
         current.saved_return,current.return_snapshot,current.source_stamp=saved,raw,stamp
         local origin=saved.origin
         target={owner=current.owner,book_id=current.book_id,auth=current.auth,path=origin.path,uid=origin.uid,
@@ -920,6 +943,7 @@ local function go_history(host,direction)
     current.direction,current.index,current.destination=direction,index,target
     return start_check(host,current)
 end
+
 function M.detach(host)
     local job=host._chapter_link_job
     if host._chapter_link_fallback or job and not job.dispatched then M.cancel(host) end
@@ -927,6 +951,9 @@ function M.detach(host)
     if not state then return end
     for name,wrapper in pairs(state.wrappers) do
         if state.link[name]==wrapper then state.link[name]=state.originals[name] end
+    end
+    for item,methods in pairs(state.menu_wrappers) do
+        if item.enabled_func==methods.wrapper then item.enabled_func=methods.original end
     end
 end
 function M.attach(host,native,combined)
@@ -982,6 +1009,44 @@ function M.attach(host,native,combined)
     end)
     install('onGoBackLink',function() return go_history(host,'back') end)
     install('onGoForwardLink',function() return go_history(host,'forward') end)
+    local function clear_history(direction)
+        -- ReaderLink may add the opening location during reader initialization.
+        if ui.postReaderReadyCallback then return end
+        local raw=Return.read(host,linked_book_id(host,native))
+        if not raw or direction and raw.schema==1 then return end
+        local current=describe_reader(host)
+        if current then Return.clear(host,current.auth,current.owner,raw,direction) end
+    end
+    install('onClearForwardLocationStack',function() clear_history('forward') end)
+    install('onClearLocationStack',function() clear_history() end)
+    local options={go_to_previous_location='back',go_to_next_location='forward'}
+    state.menu_wrappers=setmetatable({},{__mode='k'})
+    local function enable_history(item,direction)
+        local original=item and item.enabled_func
+        if not original or state.menu_wrappers[item] then return end
+        local wrapper=function(...)
+            return original(...) or active() and saved_history(host,direction)~=nil
+        end
+        item.enabled_func=wrapper
+        state.menu_wrappers[item]={wrapper=wrapper,original=original}
+    end
+    local add_to_menu=link.addToMainMenu
+    if add_to_menu then
+        local wrapper=function(link_self,items)
+            add_to_menu(link_self,items)
+            if active() then
+                for name,direction in pairs(options) do enable_history(items[name],direction) end
+            end
+        end
+        state.originals.addToMainMenu=add_to_menu
+        state.wrappers.addToMainMenu=wrapper
+        link.addToMainMenu=wrapper
+    end
+    local sorted=ui.menu and ui.menu.tab_item_table
+    if sorted then
+        local sorter=require('ui/menusorter')
+        for name,direction in pairs(options) do enable_history(sorter:findById(sorted,name),direction) end
+    end
     return true
 end
 return M

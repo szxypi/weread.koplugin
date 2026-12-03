@@ -27,7 +27,7 @@ local function save(book)
     return assert(Return.read(host,book))
 end
 
-local legacy=save('900001')
+local legacy=save('900001').back[1]
 legacy.revision=nil
 library.state=legacy
 local other=save('900002')
@@ -41,13 +41,13 @@ function library:compareProfileState(...)
     save('900003')
     return compare(self,...)
 end
-assert(Return.consume(host,scope,owner,legacy))
+assert(Return.move(host,scope,owner,legacy,'back'))
 assert(not Return.read(host,'900001'))
 assert(Return.current(host,other) and Return.read(host,'900003'))
 
 local replacement=save('900002')
 assert(other.revision~=replacement.revision,'an identical newer jump needs its own revision')
-assert(not Return.consume(host,scope,owner,other),'a late completion consumed a newer return')
+assert(not Return.move(host,scope,owner,other,'back'),'a late completion consumed a newer return')
 assert(Return.current(host,replacement))
 
 for index=4,20 do save(tostring(900000+index)) end
@@ -68,33 +68,56 @@ local onward=receipt(id,'2','3')
 onward.origin.stamp='22:34:1024:200:201'
 assert(Return.remember(host,scope,owner,onward,first),'access-time update broke the connected history')
 local newest=state()
-assert(#newest.previous==1 and newest.previous[1].arrival.path==first.arrival.path)
+assert(#newest.back==2 and newest.back[2].arrival.path==first.back[1].arrival.path)
 assert(not Return.remember(host,scope,owner,receipt(id,'3','4'),first),'stale handoff replaced the current history')
-local function load(raw)
-    return Return.load(host,{auth=scope,owner=owner,book_id=id,book_version=raw.version,
-        path=raw.arrival.path,file_id=raw.arrival.file_id},raw)
+local function load(raw,uid,direction)
+    local current=receipt(id,'1',uid)
+    return Return.load(host,{auth=scope,owner=owner,book_id=id,book_version=current.version,
+        path=current.arrival.path,file_id=current.arrival.file_id},raw,direction)
 end
-assert(load(newest).origin.uid=='2')
-newest.previous[1].catalog=string.rep('e',64)
-assert(not load(newest),'unrelated catalog authorized a stored history')
-newest.previous[1].catalog=newest.catalog
+assert(load(newest,'3').origin.uid=='2')
+newest.back[2].catalog=string.rep('e',64)
+assert(not load(newest,'3'),'unrelated catalog authorized a stored history')
+newest.back[2].catalog=newest.back[1].catalog
 function library:compareProfileState(...)
     self.compareProfileState=compare
     save('900098')
     return compare(self,...)
 end
-assert(Return.consume(host,scope,owner,newest),'a concurrent update to another book lost a valid pop')
+local reversed=receipt(id,'3','2')
+reversed.location.xpointer='/body/p.3'
+assert(Return.move(host,scope,owner,newest,'back',reversed),'a concurrent update to another book lost a valid move')
 local popped=state()
-assert(popped.origin.uid=='1' and popped.arrival.uid=='2' and not popped.previous and popped.revision>newest.revision)
-assert(not Return.consume(host,scope,owner,first),'an old copy of a restored head consumed its new revision')
+assert(load(popped,'2').origin.uid=='1' and #popped.back==1 and popped.revision>newest.revision)
+assert(load(popped,'2','forward').location.xpointer=='/body/p.3')
+assert(not Return.move(host,scope,owner,first,'back'),'an old copy of a restored head consumed its new revision')
 assert(Return.read(host,'900098'),'consuming one hop erased another book')
-for uid=2,6 do
+assert(Return.move(host,scope,owner,popped,'back',receipt(id,'2','1')))
+local forward=state()
+assert(#forward.back==0 and #forward.forward==2 and load(forward,'1','forward').origin.uid=='2')
+assert(Return.move(host,scope,owner,forward,'forward',receipt(id,'1','2')))
+local middle=state()
+assert(load(middle,'2','forward').origin.uid=='3' and load(middle,'2').origin.uid=='1')
+assert(not Return.move(host,scope,owner,popped,'forward',receipt(id,'2','3')),
+    'an unchanged destination authorized an old revision')
+assert(Return.move(host,scope,owner,middle,'forward',receipt(id,'2','3')))
+assert(#state().back==2 and #state().forward==0)
+for uid=3,6 do
     assert(Return.remember(host,scope,owner,receipt(id,tostring(uid),tostring(uid+1)),state()))
 end
 local last=state()
-assert(last.origin.uid=='6' and #last.previous==3 and last.previous[3].origin.uid=='3')
-local disconnected=receipt(id,'7','8')
+assert(last.back[1].origin.uid=='6' and #last.back==4 and last.back[4].origin.uid=='3')
+for uid=7,4,-1 do
+    assert(Return.move(host,scope,owner,state(),'back',receipt(id,tostring(uid),tostring(uid-1))))
+end
+assert(#state().forward==4 and #state().back==0)
+assert(not load(state(),'7','forward'),'a different arrival authorized Forward')
+assert(Return.remember(host,scope,owner,receipt(id,'3','8'),state()))
+assert(#state().forward==0 and #state().back==1,'a new branch kept an old Forward destination')
+local disconnected=receipt(id,'8','9')
 disconnected.origin.stamp='22:35:1024:200:199'
-assert(Return.remember(host,scope,owner,disconnected,last))
-assert(not state().previous,'an EPUB replacement linked to unrelated history')
-print('PASS: offline Back history, migration, concurrent changes, file identity and storage limits')
+assert(Return.remember(host,scope,owner,disconnected,state()))
+assert(#state().back==1,'an EPUB replacement linked to unrelated history')
+local after_replacement=state()
+assert(Return.clear(host,scope,owner,after_replacement) and not Return.read(host,id))
+print('PASS: offline chapter-link history, migration, concurrency, file identity and storage limits')
