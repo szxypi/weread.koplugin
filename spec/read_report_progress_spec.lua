@@ -389,6 +389,19 @@ test('periodic preparation waits asynchronously and ignores a result after stop'
     eq(dispatched,nil,'closed preparation dispatched a report')
 end)
 
+test('legacy read report cannot send an ordinary position protected by offline cancellation',function()
+    local report=fixture()
+    report.ensure_context=function() error('should not reach the reader endpoint') end
+    report.position_preparer=function() end
+    report.source_dispatch={}
+    local position={book_id='41',chapter_uid='22',chapter_offset=10}
+    eq(report:_run_pipeline('41',{position=position}).error,'progress_unverified','unjournaled explicit position escaped')
+    report.settings.get_book=function() return {cancelled_local_position={}} end
+    eq(report:_run_pipeline('41',{}).error,'progress_unverified','manual context report bypassed cancellation')
+    report.settings.get_book=function() return {} end
+    eq(report:_run_pipeline('41',{}).error_kind,'context','unaffected manual reports lost their existing route')
+end)
+
 print(string.format(
     "read_report_progress_spec: %d checks, %d failure(s)", checks, failures))
 os.exit(failures == 0 and 0 or 1)

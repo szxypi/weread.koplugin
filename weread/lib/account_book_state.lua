@@ -25,8 +25,8 @@ function M.legacy(metadata,state,fields,scope)
         if pending[key] then allowed=claimed(pending_owner,scope)
         elseif local_position[key] then allowed=claimed(last_owner,scope)
         elseif home[key] then allowed=claimed(home_owner,scope)
-        elseif key=='native_home_resume' then
-            -- This pointer did not exist in legacy state and cannot acquire an owner there.
+        elseif key=='native_home_resume' or key=='unsent_local_position' or key=='cancelled_local_position' then
+            -- Scoped reading pointers and proofs cannot acquire owners in legacy state.
             allowed=false
         elseif key=='unindexed_resume' or key=='cb_cloud_view_resume' then
             allowed=type(value)=='table' and claimed(value.owner,scope)

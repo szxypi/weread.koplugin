@@ -300,7 +300,7 @@ function M.show(host)
                 if key=='text' then return row.title or T(_('Book ID: %1'),row.book_id) end
                 if key=='mandatory' then
                     local percent=row.percent and require('weread.lib.shelf_progress').label(row.percent,false,row.percent)
-                    local status=_(labels[row.kind])
+                    local status=_(row.ordinary_cancel_id and 'Unsent' or labels[row.kind])
                     return percent and T(_('%1 · %2'),status,percent) or status
                 end
             end}
@@ -351,8 +351,9 @@ function M.show(host)
                         local ok,gate=pcall(function() return require('weread.lib.native_position_guard'):new() end)
                         if not ok or not gate then failed();return end
                         cancellation_gate=gate
+                        local cancel=item.position.ordinary_cancel_id and Pending.cancel_ordinary or Pending.cancel_prepared
                         start_worker(65536,function()
-                            return {status=Pending.cancel_prepared(host,owner.scope,item.position,function() return gate:valid() end)}
+                            return {status=cancel(host,owner.scope,item.position,function() return gate:valid() end)}
                         end,function(outcome)
                             if not selected() then return end
                             local status=type(outcome)=='table' and outcome.status
@@ -394,7 +395,7 @@ function M.show(host)
                             and child:getPageNumber(index)==child.page
                     end
                     if not selected() or child._shelf_popup then return end
-                    local details=item.text..'\n'..format_position(row)..'\n\n'.._(descriptions[row.kind])
+                    local details=item.text..'\n'..format_position(row)..'\n\n'.._(descriptions[row.ordinary_cancel_id and 'unsent' or row.kind])
                     if row.kind=='unsent' and row.cancel_stamp then
                         return cancel_unsent(require('ui/widget/confirmbox'),item,details,selected)
                     end
@@ -403,14 +404,23 @@ function M.show(host)
                             if selected() then remove_row(item) end
                         end)
                     end
-                    if not row.resume_stamp then host:showInfo(details);return end
                     local ConfirmBox=require('ui/widget/confirmbox')
+                    if row.ordinary_cancel_id and not row.resume_stamp then
+                        return cancel_unsent(ConfirmBox,item,details,selected)
+                    end
+                    if not row.resume_stamp then host:showInfo(details);return end
                     local prompt,other_buttons
                     if row.kind=='reminder' then
                         other_buttons={{{text=_('Remove offline reminder'),callback=function()
                             if not selected() or not Popup.current(child,prompt) then return end
                             Popup.close(child)
                             return confirm_remove(ConfirmBox,item,selected)
+                        end}}}
+                    elseif row.ordinary_cancel_id then
+                        other_buttons={{{text=_('Cancel unsent change'),callback=function()
+                            if not selected() or not Popup.current(child,prompt) then return end
+                            Popup.close(child)
+                            return cancel_unsent(ConfirmBox,item,details,selected)
                         end}}}
                     end
                     prompt=ConfirmBox:new{keep_dialog_open=true,text=details,other_buttons=other_buttons,

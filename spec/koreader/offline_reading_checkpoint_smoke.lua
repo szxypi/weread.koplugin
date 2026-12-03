@@ -5,6 +5,7 @@ return function(reader,host,stage,evidence,set_connected)
     local Mapper=require('weread.lib.position_mapper')
     local SourceView=require('weread.lib.source_view')
     local late_source=os.getenv('WEREAD_CHECKPOINT_LATE_SOURCE')=='1'
+    local cancel_unsent=os.getenv('WEREAD_CHECKPOINT_CANCEL_UNSENT')=='1'
     local session=assert(host._native_account_location)
     local key='weread_account_locations'
     local marker=evidence..'/offline-reading-crash-ready.json'
@@ -33,6 +34,50 @@ return function(reader,host,stage,evidence,set_connected)
                 'saved pending source does not match the native page')
         end
     end
+    local function check_cancelled(expected)
+        local saved=assert(host.settings:get_book(session.id))
+        assert(not saved.pending_upload_position and not saved.unsent_local_position and saved.cancelled_local_position,
+            'the cancelled position was recreated or its durable protection was lost')
+        assert(Mapper.same_position(saved.last_local_position,expected),'cancelling the intent changed the saved local page')
+    end
+    local function cancel_in_inventory(expected)
+        local tr=require('weread.lib.i18n').tr
+        assert(require('weread.ui.offline_changes').show(host))
+        local menu=assert(host._offline_changes_menu)
+        wait(function() return not menu._offline_worker end,socket.gettime()+10)
+        menu:onLeftButtonHold()
+        wait(function() return menu._shelf_popup and not menu._offline_worker end,socket.gettime()+15)
+        local positions=menu._shelf_popup
+        local selected
+        for _,item in ipairs(positions.item_table) do
+            local row=item.position
+            if row and row.book_id==session.id and row.chapter_uid==tostring(expected.chapter_uid)
+                and row.ordinary_cancel_id then
+                selected=item
+                break
+            end
+        end
+        assert(selected,'the actual offline checkpoint did not offer cancellation')
+        positions:onGotoPage(positions:getPageNumber(selected.position_index))
+        positions:onMenuSelect(selected)
+        local confirmation=assert(positions._shelf_popup)
+        if selected.position.resume_stamp then
+            assert(confirmation.ok_text==tr('Continue on this device'),'cancellation hid the existing local resume action')
+            local cancel
+            for _,buttons in ipairs(confirmation.other_buttons or {}) do
+                for _,button in ipairs(buttons) do
+                    if button.text==tr('Cancel unsent change') then cancel=button.callback end
+                end
+            end
+            assert(cancel,'the ordinary pending-position actions did not offer cancellation')()
+            confirmation=assert(positions._shelf_popup)
+        end
+        assert(confirmation.ok_text==tr('Cancel unsent change'))
+        confirmation.ok_callback()
+        wait(function() return not menu._offline_worker end,socket.gettime()+15)
+        host:closeWeReadUI()
+        check_cancelled(expected)
+    end
     assert(not host:isNetworkConnected() and session.allowed and session.auth)
     if stage=='verify' then
         local file=assert(io.open(marker,'rb'))
@@ -40,6 +85,25 @@ return function(reader,host,stage,evidence,set_connected)
         assert(map_point()==expected.xpointer and reader.document:isXPointerInCurrentPage(expected.xpointer),
             'reopen did not restore the saved native page')
         wait(function() return host.progress_sync.local_position~=nil end,socket.gettime()+10)
+        if cancel_unsent then
+            local sync=host.progress_sync
+            check_cancelled(expected.position)
+            sync:checkpoint_for_lifecycle('save_settings')
+            check_cancelled(expected.position)
+            local page=reader:getCurrentPage()
+            reader.rolling:onGotoPage(page==1 and reader.document:getPageCount() or 1)
+            local moved
+            wait(function()
+                moved=sync:capture_local(true)
+                return moved and moved.source_position and not Mapper.same_position(moved,expected.position)
+            end,socket.gettime()+10)
+            assert(sync:checkpoint_local('timed_reading'))
+            check_position(moved)
+            assert(host.settings:get_book(session.id).unsent_local_position,
+                'moving to a new page did not create a new cancellable intent')
+            print('PASS: ordinary EPUB cancellation survived SIGKILL and same-page saves; new movement still queues a position')
+            return
+        end
         check_position(expected.position)
         if late_source then
             local Pending=require('weread.lib.pending_reading_positions')
@@ -122,6 +186,12 @@ return function(reader,host,stage,evidence,set_connected)
         and anchor==first_saved and reader.document:isXPointerInCurrentPage(anchor),
         'the automatic retry did not save the latest page')
     check_position(point)
+    if cancel_unsent then
+        cancel_in_inventory(point)
+        assert(reader.document:isXPointerInCurrentPage(anchor),'cancellation moved the live reader')
+        sync:checkpoint_for_lifecycle('save_settings')
+        check_cancelled(point)
+    end
     local file=assert(io.open(marker..'.tmp','wb'))
     assert(file:write(json.encode{xpointer=anchor,position=point}));assert(file:close())
     assert(os.rename(marker..'.tmp',marker))

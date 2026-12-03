@@ -28,6 +28,8 @@ local reading_fields = {
     pending_upload_position = true,
     pending_upload_reason = true,
     pending_upload_account = true,
+    unsent_local_position = true,
+    cancelled_local_position = true,
     source_dispatch = true,
     progress = true,
     psvts = true,
@@ -305,7 +307,7 @@ function BookStore.load_title(settings, book_id, index)
 end
 
 local progress_fields = {'book_id', 'bookId', 'recent_read_account', 'pending_upload_account', 'pending_upload_position'}
-local progress_review_fields = {'pending_upload_reason', 'source_dispatch'}
+local progress_review_fields = {'pending_upload_reason', 'source_dispatch', 'unsent_local_position'}
 
 -- Shelf progress can use the cloud snapshot without hydrating a local book
 -- whose current account checkpoint has no pending upload.
@@ -494,9 +496,14 @@ function BookStore.patch_reading(settings, book_id, index, patch, durable, expec
             state=state or {}
         end
         if expected and not expected(state) or current and not current() then return false,'reading state changed' end
+        local intent_changed=patch.unsent_local_position~=nil or patch.cancelled_local_position~=nil
+            or state.unsent_local_position and patch.pending_upload_position~=nil
+        if patch.pending_upload_position~=nil and patch.unsent_local_position==nil then
+            state.unsent_local_position=nil
+        end
         for key,value in pairs(patch) do state[key] = value ~= false and value or nil end
         -- A pending dispatch is a write-ahead record. Synchronize its creation and removal.
-        return write_json(target,state,(durable or patch.source_dispatch~=nil or state.source_dispatch~=nil) and dir or nil)
+        return write_json(target,state,(durable or intent_changed or patch.source_dispatch~=nil or state.source_dispatch~=nil) and dir or nil)
     end)
 end
 
@@ -537,6 +544,15 @@ local function save_book(book_id,book,dir,path,scope,durable_metadata,current)
         if not saved_state then return false,state_err end
         if not current() then return false,'reading state changed' end
         reading_state.source_dispatch=saved_state.source_dispatch
+        if saved_state.unsent_local_position or saved_state.cancelled_local_position
+            or reading_state.unsent_local_position or reading_state.cancelled_local_position then
+            -- A saved book snapshot may predate either a cancellation or a
+            -- new checkpoint. Only the locked state-patch route owns these.
+            for _,field in ipairs({'unsent_local_position','cancelled_local_position','pending_upload_position',
+                'pending_upload_account','pending_upload_reason','last_local_position','last_local_account'}) do
+                reading_state[field]=saved_state[field]
+            end
+        end
     end
     if path or has_values(reading_state) then
         ok, err = write_json(path or dir .. "/reading_state.json", reading_state,

@@ -51,6 +51,8 @@ def main():
                         help='Force-close the isolated reader after its minute checkpoint and reopen offline')
     parser.add_argument('--checkpoint-service-unavailable', action='store_true',
                         help='Keep the link up and fail the progress read before the minute checkpoint')
+    parser.add_argument('--cancel-unsent-checkpoint', action='store_true',
+                        help='Cancel a confirmed unsent position before reopening the ordinary EPUB offline')
     parser.add_argument("--progress-response", action="store_true", help="Reject foreign/malformed sync responses in the reading flow")
     parser.add_argument('--progress-confirmation', action='store_true', help='Exercise delayed and unconfirmed position write receipts')
     parser.add_argument('--source-upload',action='store_true',help='Verify native source wire coordinates and periodic preparation')
@@ -129,6 +131,8 @@ def main():
         parser.error('--offline-checkpoint-crash requires reading-flow or cached-resume with its own reopen')
     if args.checkpoint_service_unavailable and not args.offline_checkpoint_crash:
         parser.error('--checkpoint-service-unavailable requires --offline-checkpoint-crash')
+    if args.cancel_unsent_checkpoint and (not args.offline_checkpoint_crash or args.checkpoint_service_unavailable):
+        parser.error('--cancel-unsent-checkpoint requires the disconnected checkpoint-crash fixture')
     guest_read = args.guest_login_read or args.guest_rank_login_read or args.guest_hold_login_read
     if sum((args.guest_login_read,args.guest_rank_login_read,args.guest_hold_login_read)) > 1:
         parser.error('select only one guest entry')
@@ -548,6 +552,8 @@ def main():
                     assert server.request_totals[("/web/book/read", "")] == writes_before + 2, "reconnect repeated or omitted the chosen upload sequence"
                 if args.offline_checkpoint_crash and result.returncode == 0:
                     from process_loss_runtime import run_offline_checkpoint_loss
+                    if args.cancel_unsent_checkpoint:
+                        environment['WEREAD_CHECKPOINT_CANCEL_UNSENT'] = '1'
                     result = run_offline_checkpoint_loss(runtime, REPO / 'spec/koreader' / fixture, environment, log, server, root,
                                                          service_unavailable=args.checkpoint_service_unavailable)
             if args.footnotes and result.returncode == 0:

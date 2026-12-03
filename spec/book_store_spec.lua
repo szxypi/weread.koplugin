@@ -637,6 +637,22 @@ expect(not BookStore.load_pending_progress(scoped,53,numeric,owner_a)
     'shelf progress and the read-only dispatch inventory did not preserve their separate projections')
 expect(BookStore.patch_reading(scoped,'53',numeric,{source_dispatch=false}),
     'could not remove the fixture dispatch')
+do
+    local written=assert(BookStore.patch_reading(scoped,'52',current_home,{
+        unsent_local_position={id='new-proof'},last_local_position={percent=0.3},
+    }))
+    expect(written and BookStore.load_pending_progress(scoped,'52',current_home,owner_a,true)
+        .unsent_local_position.id=='new-proof','the account inventory dropped unsent proof')
+    local stale=BookStore.load(scoped,'52',current_home)
+    expect(BookStore.patch_reading(scoped,'52',current_home,{pending_upload_position=false,
+        pending_upload_account=false,pending_upload_reason=false,cancelled_local_position={id='cancelled'}}),
+        'the account-scoped cancellation could not be saved')
+    expect(BookStore.save(scoped,'52',stale),'stale book metadata could not be refreshed')
+    local current=BookStore.load(scoped,'52',current_home)
+    expect(not current.pending_upload_position and not current.unsent_local_position
+        and current.last_local_position.percent==0.3 and current.cancelled_local_position.id=='cancelled',
+        'a stale book snapshot resurrected a cancelled checkpoint')
+end
 active=owner_b
 expect(not BookStore.load_pending_progress(scoped,'51',legacy_home,owner_b)
     and not BookStore.load_pending_progress(scoped,'book/42',index,owner_b),

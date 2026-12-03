@@ -2,6 +2,7 @@
 -- retain uncertainty across process loss; receipts cannot clear newer work.
 local Crypto = require('weread.lib.crypto')
 local Readback = require('weread.lib.progress_readback')
+local OfflineIntent = require('weread.lib.offline_position_intent')
 local M = {}; M.__index = M
 local function nonce()
     local file = io.open('/dev/urandom','rb')
@@ -41,27 +42,33 @@ function M:_account()
     end
     return Crypto.sha256_hex('weread-library:'..tostring(vid)):sub(1,20),scope and scope.epoch
 end
-function M:_record(book_id)
+function M:_book(book_id)
     local book=self.settings.get_book and self.settings:get_book(book_id) or self.settings:get('books',{})[book_id]
-    return type(book)=='table' and book.source_dispatch
+    return type(book)=='table' and book or {}
+end
+function M:_record(book_id)
+    return self:_book(book_id).source_dispatch
 end
 function M:pending(book_id)
     local record=self:_record(tostring(book_id))
     if record==nil or record==false then return false end
     return blocked(record,self:_account())
 end
-function M:_save(book_id,record,account,epoch,expected)
+function M:_save(book_id,record,account,epoch,expected,drop_unsent)
     local function compare(book)
         local live_account,live_epoch=self:_account()
-        return live_account==account and live_epoch==epoch and expected(book.source_dispatch)
+        return live_account==account and live_epoch==epoch and expected(book.source_dispatch,book)
     end
     if self.settings.patch_reading_state then
-        return self.settings:patch_reading_state(book_id,{source_dispatch=record and copy(record) or false},true,compare)==true
+        local patch={source_dispatch=record and copy(record) or false}
+        if drop_unsent then patch.unsent_local_position=false end
+        return self.settings:patch_reading_state(book_id,patch,true,compare)==true
     end
     local books=self.settings:get('books',{})
     local book=books[book_id] or {book_id=book_id}
     if not compare(book) then return false end
     book.source_dispatch=record and copy(record) or nil; books[book_id]=book
+    if drop_unsent then book.unsent_local_position=nil end
     self.settings:set('books',books); self.settings:flush()
     return true
 end
@@ -74,11 +81,13 @@ function M:begin(book_id,position,source,kind)
     book_id=tostring(book_id)
     local target=Readback.expected(book_id,position)
     local account,epoch=self:_account()
+    local saved=self:_book(book_id)
     local imported_txt=book_id:sub(1,3)=='CB_' and type(source)=='table' and source.basis=='raw_txt_utf16'
-    if not target or not account or blocked(self:_record(book_id),account) or type(source)~='table'
+    if not target or not account or blocked(saved.source_dispatch,account) or type(source)~='table'
         or source.book_id~=book_id or source.basis~='filtered_xhtml_utf16' and not imported_txt or source.upload_verified~=false
         or source.chapter_uid~=target.chapter_uid or source.chapter_offset~=target.chapter_offset
         or kind~='position' and kind~='time' then return nil end
+    if OfflineIntent.ordinary(book_id) and OfflineIntent.cancelled(saved,book_id,position,source) then return nil end
     local id=self.nonce()
     if type(id)~='string' or #id~=32 or not id:match('^[0-9a-f]+$') then return nil end
     local origin={}
@@ -88,8 +97,12 @@ function M:begin(book_id,position,source,kind)
     end
     local receipt={book_id=book_id,id=id,account=account,epoch=epoch}
     local record={schema=1,id=id,account=account,epoch=epoch,book_id=book_id,position=target,source_position=origin,kind=kind,started_at=self.now()}
-    local ok,saved=pcall(self._save,self,book_id,record,account,epoch,function(current) return not blocked(current,account) end)
-    return ok and saved and self:owns(receipt) and receipt or nil
+    local ok,written=pcall(self._save,self,book_id,record,account,epoch,function(current,state)
+        return not blocked(current,account)
+            and OfflineIntent.same(saved.unsent_local_position,state.unsent_local_position)
+            and OfflineIntent.same(saved.cancelled_local_position,state.cancelled_local_position)
+    end,saved.unsent_local_position~=nil)
+    return ok and written and self:owns(receipt) and receipt or nil
 end
 function M:finish(receipt,outcome)
     if not self:owns(receipt) then return false end

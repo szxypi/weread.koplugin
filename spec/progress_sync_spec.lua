@@ -4228,6 +4228,71 @@ test('raw TXT cloud choice accepts only the applied held source and keeps source
     eq(#f.uploads,0,'cloud choice posted a position')
 end)
 
+test('offline EPUB cancellation is durable across same-page checkpoints and background sends',function()
+    local online=false
+    local id='41'
+    local offset=1234
+    local function source()
+        return {book_id=id,chapter_uid='22',chapter_offset=offset,basis='filtered_xhtml_utf16',upload_verified=false,
+            file_id=string.rep('a',64),raw_sha256=string.rep('b',64),book_version=2,render_path='chapter.xhtml'}
+    end
+    local f=fixture({}, {book_id=id,is_online=function() return online end,get_source_position=source})
+    f.values.account.user_vid='900000'
+    local sync=f.sync
+    local account=sync:_account_key()
+    local saved=f.values.books[id]
+    sync.source_dispatch={pending=function() return false end}
+    sync.settings.account_state_scope=function() return account end
+    sync.settings.patch_reading_state=function(_,_,patch,_,expected)
+        if expected and not expected(saved) then return false,'reading state changed' end
+        if patch.pending_upload_position~=nil and patch.unsent_local_position==nil then saved.unsent_local_position=nil end
+        for key,value in pairs(patch) do saved[key]=value~=false and value or nil end
+        return true
+    end
+    sync.current_book_id=id
+    eq(sync:checkpoint_local('offline_open')~=nil,true,'pre-movement reading checkpoint')
+    eq(saved.unsent_local_position,nil,'opening a book created an unsent change')
+    f.document.page=26
+    sync:on_page_update()
+    local staged=assert(sync:checkpoint_local('suspend'))
+    eq(saved.unsent_local_position~=nil,true,'offline EPUB movement created no unsent proof')
+    local queued=assert(saved.unsent_local_position)
+    local vid=f.values.account.user_vid
+    local auth={vid=vid}
+    sync.settings.auth_scope_matches=function(_,scope) return scope==auth end
+    sync.settings.get_book=function() return saved end
+    local owner={settings=sync.settings,library_db={accountKey=function() return account end}}
+    local queue=require('weread.lib.pending_reading_positions')
+    local row={kind='pending',book_id=id,ordinary_cancel_id=queued.id}
+    eq(queue.cancel_ordinary(owner,auth,row,function() return true end),'cancelled','cancel did not commit')
+    eq(saved.last_local_position.chapter_offset,staged.chapter_offset,'cancel replaced the reading page')
+    eq(saved.pending_upload_position,nil,'cancel kept the pending payload')
+    eq(saved.unsent_local_position,nil,'cancel kept the unsent proof')
+    eq(queue.cancel_ordinary(owner,auth,row,function() return true end),'changed','old action cancelled twice')
+    sync.dirty=true
+    sync:checkpoint_local('document_close')
+    eq(saved.pending_upload_position,nil,'same-page close requeued cancellation')
+    f.values.sync.pull_on_open=false
+    sync:on_reader_ready();f.drain()
+    sync.dirty=true
+    sync:checkpoint_local('auto_checkpoint')
+    eq(saved.pending_upload_position,nil,'same-page reopen requeued cancellation')
+    online=true
+    eq(sync:_upload_snapshot(staged,'interval',false),false,'background path transmitted cancelled page')
+    eq(sync:_upload_snapshot(staged,'explicit_local_choice',true),false,'pre-cancel choice transmitted cancelled page')
+    eq(#f.uploads,0,'a cancelled point reached the wire')
+    online=false
+    offset=offset+40;f.document.page=28
+    sync:on_page_update();sync:checkpoint_local('suspend')
+    eq(saved.unsent_local_position and saved.unsent_local_position.id~=queued.id,true,'new movement did not queue a fresh intent')
+    eq(queue.cancel_ordinary(owner,auth,row,function() return true end),'changed','old menu erased the newer page')
+    offset=1234;f.document.page=26;online=true
+    local deliberate=assert(sync:capture_local())
+    eq(sync:_upload_snapshot(deliberate,'explicit_local_choice',true,nil,nil,nil,nil,queued.id),true,
+        'new explicit comparison could not sync the cancelled page')
+    eq(#f.uploads,1,'explicit same-page sync did not reach the sender')
+end)
+
 print(string.format(
     "progress_sync_spec: %d checks, %d failure(s)", checks, failures))
 os.exit(failures == 0 and 0 or 1)

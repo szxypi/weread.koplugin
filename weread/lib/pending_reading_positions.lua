@@ -7,6 +7,7 @@ local Text=require('weread.lib.utf8_text')
 local Identity=require('weread.lib.book_file_identity')
 local Crypto=require('weread.lib.crypto')
 local NativeContract=require('weread.lib.native_position_contract')
+local OfflineIntent=require('weread.lib.offline_position_intent')
 local M={}
 
 local function title(value)
@@ -59,6 +60,32 @@ function M.cancel_prepared(host,scope,row,current)
     if not valid() then return 'changed' end
     ok,record=peek()
     return ok and not matches(record) and 'changed' or 'storage'
+end
+
+function M.cancel_ordinary(host,scope,row,current)
+    local account=NativeContract.account_key(type(scope)=='table' and scope.vid)
+    local settings,library=host.settings,host.library_db
+    local function active()
+        return account and current() and host.settings==settings and host.library_db==library
+            and settings:account_state_scope()==account and library:accountKey()==account
+            and settings:auth_scope_matches(scope)
+    end
+    if type(row)~='table' or row.kind~='pending' or not OfflineIntent.ordinary(row.book_id)
+        or type(row.ordinary_cancel_id)~='string' or not active() then return 'changed' end
+    local id=row.book_id
+    local cached=settings:get_book(id,true)
+    if not Access.cached_book({[id]=cached},id) then return 'changed' end
+    local intent=OfflineIntent.queued(cached,id,account)
+    if not intent or intent.id~=row.ordinary_cancel_id then return 'changed' end
+    local ok,saved,err=pcall(settings.patch_reading_state,settings,id,{
+        pending_upload_position=false,pending_upload_reason=false,pending_upload_account=false,
+        unsent_local_position=false,cancelled_local_position={id=intent.id,page=intent.page},
+    },true,function(state)
+        return active() and OfflineIntent.same(OfflineIntent.queued(state,id,account),intent)
+    end)
+    if ok and saved then return 'cancelled' end
+    if not active() or ok and err=='reading state changed' then return 'changed' end
+    return 'storage'
 end
 
 local function saved_target(book,id,account)
@@ -118,7 +145,11 @@ local function standard(settings,account,rows,titles)
                         local_position.kind='review'
                         attempt=nil
                     end
-                    if local_position.kind=='pending' then local_position.resume_stamp=saved_target(book,id,account) end
+                    if local_position.kind=='pending' then
+                        local_position.resume_stamp=saved_target(book,id,account)
+                        local intent=OfflineIntent.queued(book,id,account)
+                        if intent then local_position.ordinary_cancel_id=intent.id end
+                    end
                     rows[#rows+1]=local_position
                 elseif local_owner==account and book.pending_upload_position then failed=true end
                 if attempt then

@@ -10,6 +10,7 @@ local SourceRemote = require("weread.lib.source_remote_position")
 local SourceCandidate = require("weread.lib.source_upload_candidate")
 local ReadAccess = require("weread.lib.read_access")
 local SourceWait = require("weread.lib.progress_source_wait")
+local OfflineIntent = require("weread.lib.offline_position_intent")
 
 local logger = require("weread.lib.logger").scoped("ProgressSync")
 
@@ -42,6 +43,7 @@ end
 
 local intent_fields = {
     "pending_upload_position", "pending_upload_reason", "pending_upload_account", "source_dispatch",
+    "unsent_local_position", "cancelled_local_position",
 }
 
 local function same_saved_value(a,b)
@@ -53,6 +55,7 @@ local function same_saved_value(a,b)
 end
 
 local function advance_intent(baseline,patch)
+    if patch.pending_upload_position~=nil and patch.unsent_local_position==nil then baseline.unsent_local_position=nil end
     for _,key in ipairs(intent_fields) do
         if patch[key]~=nil then baseline[key]=patch[key]~=false and copy(patch[key]) or nil end
     end
@@ -1259,7 +1262,8 @@ function ProgressSync:_apply_remote(remote, context, options)
     return self:_finish_remote_jump(context,target,remote,'remote_selected',options.manual,baseline)
 end
 
-function ProgressSync:_upload_snapshot(position, reason, show_result, close_token, interval_cycle, initial_remote, local_resume)
+function ProgressSync:_upload_snapshot(position, reason, show_result, close_token, interval_cycle, initial_remote, local_resume,
+    cancelled_choice)
     if not show_result and self.is_local_resume and self.is_local_resume() then return false end
     if self.file_resume and self.file_resume.local_only and not local_resume then return false end
     if self.offline_time_transfer then return false end
@@ -1287,13 +1291,34 @@ function ProgressSync:_upload_snapshot(position, reason, show_result, close_toke
     if pending_dispatch and not session_active then return false end
     local start_live = session_active and (self:capture_local() or self.local_position or position) or nil
     local start_view = start_live and self:_viewport(self.get_document()) or nil
-    local intent_saved = pcall(self._persist, self, book_id, {
+    local intent_patch={
         last_local_position = position,
         pending_upload_position = position,
         pending_upload_reason = pending_dispatch and 'upload_readback_unconfirmed' or reason or "unspecified",
         pending_upload_account = scope.account,
-    })
+    }
+    local baseline
+    if OfflineIntent.ordinary(book_id) and self.settings.patch_reading_state then
+        local saved=self.get_book(book_id) or {}
+        baseline=self:capture_cloud_choice(book_id,saved)
+        local cancelled=OfflineIntent.cancelled(saved,book_id,position)
+        if cancelled then
+            if not show_result or cancelled.id~=cancelled_choice or reason~='explicit_local_choice' then
+                return false
+            end
+            intent_patch.cancelled_local_position=false
+        end
+    end
+    -- This save precedes source preparation, the separated Web worker,
+    -- legacy inline sends, and the native TXT dispatch. It retires the local
+    -- unsent proof before any of them can put a request on the wire.
+    local intent_saved,err=pcall(self._persist,self,book_id,intent_patch,baseline and self:_cloud_choice_guard(baseline))
     if not intent_saved then
+        if err=='reading state changed' then
+            self:_clear_verified('cloud_intent_changed',true)
+            if show_result and self:_session_current(scope) then self.notify('jump_failed',{error='local_intent_changed'}) end
+            return false
+        end
         self:_sync_save_failed(scope, show_result and 'local_checkpoint_failed')
         return false
     end
@@ -1670,7 +1695,7 @@ function ProgressSync:_keep_local(local_position, remote, options)
         return
     end
     if options.upload_now then
-        self:_upload_snapshot(local_position, options.reason, true)
+        self:_upload_snapshot(local_position, options.reason, true,nil,nil,nil,nil,options.cancelled_choice)
     elseif options.manual then
         self.notify("local_kept", { position = local_position })
     end
@@ -1827,6 +1852,7 @@ function ProgressSync:_resolve(local_position, remote, context, options)
     )
     local saved = self.get_book(context.book_id) or {}
     local baseline=self:capture_cloud_choice(context.book_id,saved)
+    local cancelled=OfflineIntent.cancelled(saved,context.book_id,local_position)
     local uncertain = saved.pending_upload_reason == "upload_readback_unconfirmed"
         and saved.pending_upload_account == self:_account_key() and saved.pending_upload_position ~= nil
     uncertain = uncertain or self.source_dispatch and self.source_dispatch:pending(context.book_id)
@@ -1853,7 +1879,7 @@ function ProgressSync:_resolve(local_position, remote, context, options)
     end
 
     local ask = self:_config().ask_on_conflict ~= false
-    if remote.conflict or ask or needs_choice or options.force_choice then
+    if remote.conflict or ask or needs_choice or options.force_choice or options.manual and cancelled then
         self:_offer_choice({
             book_title = context.book.title or context.book_id,
             local_position = copy(local_position),
@@ -1881,6 +1907,7 @@ function ProgressSync:_resolve(local_position, remote, context, options)
                     upload_now = true,
                     reason = "explicit_local_choice",
                     local_resume = options.local_resume,
+                    cancelled_choice = cancelled and cancelled.id,
                 })
             end,
         },options,nil,context.chapters)
@@ -2425,23 +2452,41 @@ function ProgressSync:_checkpoint_position(position,reason,source_position,openi
     end
     patch=patch or {}
     patch.last_local_position=position
+    local suppress_pending
     if self.dirty then
         local saved = self.get_book(position.book_id) or {}
         local own_pending=saved.pending_upload_account==account and type(saved.pending_upload_position)=='table'
+        local scoped=OfflineIntent.ordinary(position.book_id) and self.settings.patch_reading_state
+            and self.settings.account_state_scope and self.settings:account_state_scope()==account
+        suppress_pending=OfflineIntent.cancelled(saved,position.book_id,position)~=nil
         -- Reconnecting on the same page must not recreate a missing pending
         -- position or claim one belonging to another account.
-        if reason~='network_connected' or own_pending or not ProgressReadback.same_intent(saved.last_local_position,position) then
+        if not suppress_pending and (reason~='network_connected' or own_pending
+            or not ProgressReadback.same_intent(saved.last_local_position,position)) then
             patch.pending_upload_position = position
             patch.pending_upload_reason = saved.pending_upload_account==account and saved.pending_upload_reason=="upload_readback_unconfirmed"
                 and "upload_readback_unconfirmed" or reason or "local_checkpoint"
             patch.pending_upload_account = account
+            local queued=OfflineIntent.queued(saved,position.book_id,account)
+            if queued and OfflineIntent.same(saved.pending_upload_position,position) then
+                patch.unsent_local_position=queued
+                patch.pending_upload_reason=queued.reason
+            elseif scoped and self.source_dispatch
+                and not self.is_online() and not self.uploading and not saved.source_dispatch
+                and (not saved.pending_upload_position or queued)
+                and not ProgressReadback.same_wire_position(saved.last_local_position,position) then
+                patch.unsent_local_position=OfflineIntent.create(position.book_id,position,OfflineIntent.REASON)
+                if patch.unsent_local_position then patch.pending_upload_reason=patch.unsent_local_position.reason end
+            end
         end
+        if scoped and not baseline then baseline=self:capture_cloud_choice(position.book_id,saved) end
     end
     self:_persist(position.book_id,patch,baseline and self:_cloud_choice_guard(baseline))
     if baseline then advance_intent(baseline,patch) end
     cancel_resume_checkpoint(self)
     self.lifecycle_checkpoint_pending = nil
     self.local_position = copy(position)
+    if suppress_pending then self.dirty=false;self.interval:halt() end
     return position
 end
 
@@ -2679,6 +2724,10 @@ function ProgressSync:position_for_report(book_id)
     local position, reason = self:capture_local()
     if not position then
         return nil, reason or "position_unavailable", true
+    end
+    if OfflineIntent.ordinary(tostring(book_id)) and OfflineIntent.cancelled(self.get_book(tostring(book_id)) or {},
+        tostring(book_id),position) then
+        return nil,"progress_unverified",true
     end
     if self.local_position
         and not PositionMapper.same_position(position, self.local_position) then

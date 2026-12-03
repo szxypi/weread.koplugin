@@ -975,6 +975,17 @@ end
 function ReadReport:_run_pipeline(book_id, opts)
     opts = opts or {}
     local outcome = { accepted = false, renew_attempted = false }
+    -- An ordinary EPUB report with a reader position must use the journaled
+    -- route when it is available. The legacy inline/fork fallback cannot
+    -- consume or bypass a locally cancellable position.
+    local id=tostring(book_id)
+    if not opts.source_deadline and require('weread.lib.offline_position_intent').ordinary(id) then
+        local saved=self.settings.get_book and self.settings:get_book(id,true)
+        if type(opts.position)=='table' and self.position_preparer and self.source_dispatch
+            or type(saved)=='table' and (saved.unsent_local_position or saved.cancelled_local_position) then
+            outcome.error,outcome.error_kind='progress_unverified','position';return outcome
+        end
+    end
     if opts.source_deadline then outcome.enter_attempted,outcome.report_attempted=false,false end
     local imported=tostring(book_id):sub(1,3)=='CB_'
     if imported and (opts.cb_source~=true or not opts.source_deadline or type(opts.position)~='table'

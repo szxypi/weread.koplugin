@@ -298,6 +298,10 @@ end,cancel_prepared=function(_,scope,row,current)
     assert(in_worker and scope=='first' and row.kind=='unsent' and current(),'unguarded or inline cancellation')
     state.position_cancels=(state.position_cancels or 0)+1
     return state.position_status or 'cancelled'
+end,cancel_ordinary=function(_,scope,row,current)
+    assert(in_worker and scope=='first' and row.kind=='pending' and row.ordinary_cancel_id and current())
+    state.ordinary_cancelled=true
+    return state.position_status or 'cancelled'
 end}
 package.loaded['weread.lib.native_position_guard']={new=function()
     local gate={closed=false}
@@ -325,6 +329,25 @@ expect(state.info:find('Chapter ID 7',1,true) and not state.selected,'opening a 
 require('weread.ui.shelf_popup').close(menu)
 menu:onLeftButtonHold();state.account='switched';drain()
 expect(not menu._shelf_popup and position_reads==1,'changed account received a delayed position scan')
+Changes.cancel(host)
+
+host=fixture()
+state.positions={{book_id='41',chapter_uid='3',title='Saved position',kind='pending',
+    ordinary_cancel_id=string.rep('a',32),resume_stamp=string.rep('b',64)}}
+expect(show(host))
+menu=host._offline_changes_menu
+menu:onLeftButtonHold();drain()
+positions=assert(menu._shelf_popup)
+expect(positions.item_table[1].mandatory=='Unsent','ordinary owned checkpoint lacked the unsent label')
+positions:onMenuChoice(positions.item_table[1])
+local ordinary=assert(positions._shelf_popup)
+expect(ordinary.ok_text=='Continue on this device' and ordinary.other_buttons[1][1].text=='Cancel unsent change',
+    'ordinary cancellation hid the local resume button')
+ordinary.other_buttons[1][1].callback()
+assert(positions._shelf_popup).ok_callback()
+drain()
+expect(state.ordinary_cancelled and positions.item_table[1].text=='Could not read some saved reading positions.',
+    'ordinary cancellation did not remove only its own row')
 Changes.cancel(host)
 
 host=fixture()

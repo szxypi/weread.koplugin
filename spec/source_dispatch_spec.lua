@@ -88,6 +88,7 @@ settings.patch_reading_state=function(_self,id,patch,durable,expected)
     assert(durable==true,'dispatch write did not request durability')
     if not expected or not expected(copy(book)) then return false,'reading state changed' end
     book.source_dispatch=patch.source_dispatch or nil
+    if patch.unsent_local_position==false then book.unsent_local_position=nil end
     return true
 end
 local competitor=new()
@@ -108,4 +109,20 @@ expect(not journal:resolve('900001') and competitor:owns(competing),'a stale res
 expect(competitor:finish(competing,{enter_attempted=false,report_attempted=false}),'the current reservation could not be retired')
 race=function() epoch=epoch+1 end
 expect(not begin() and not journal:pending('900001'),'a same-account login changed during reservation')
+local OfflineIntent=require('weread.lib.offline_position_intent')
+local position=copy(wire);position.source_position=copy(point)
+local saved=values.books['900001']
+local intent=assert(OfflineIntent.create('900001',position,'offline_position_unsent'))
+saved.unsent_local_position=intent
+race=function()
+    saved.unsent_local_position=nil
+    saved.cancelled_local_position={id=intent.id,page=intent.page}
+end
+expect(not begin('time') and not journal:pending('900001'),'concurrent cancellation lost to a stale time reservation')
+expect(not begin('time') and not begin(),'a cancelled page could travel in a time or position report')
+saved.cancelled_local_position=nil
+saved.unsent_local_position=intent
+local elapsed=assert(begin('time'))
+expect(not saved.unsent_local_position and journal:owns(elapsed),
+    'time dispatch left a previously-unsent position cancellable')
 print(('source_dispatch_spec: %d checks'):format(checks))
