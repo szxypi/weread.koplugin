@@ -231,6 +231,121 @@ local function run()
             and menu.subtitle==tr('Showing a limited number of exports.'))
         menu:onMenuSelect(found)
         assert(Reader.instance==reader,'a stale search row opened a file after clearing the query')
+
+        local markdown='A-20261201-010203-1.md'
+        write(dir..'/'..markdown,'# Synthetic note\n\n> 宽字 ＯＦＦＬＩＮＥ\n> 字面\\(括号\\) &amp; text\n')
+        write(dir..'/Big-20261201-010203-1.txt',string.rep('X',2*1024*1024+1)..'Private body search marker')
+        write(dir..'/Invalid-20261201-010203-1.txt','Private body search marker \255')
+        write(dir..'/Not-a-text-export-20261201-010203-1.json','Private body search marker')
+        local function body(value)
+            local dialog=input()
+            dialog:setInputText(value)
+            local button=assert(dialog.buttons[2] and dialog.buttons[2][1],'the native inventory has no note text search')
+            assert(button.text==tr('Search note text'))
+            button.callback()
+        end
+        local function wait_search()
+            wait(function() return not plugin._cached_chapter_open end)
+        end
+        local function get_row(value)
+            for _,item in ipairs(menu.item_table) do if item.text==value then return item end end
+        end
+        local function choose(item)
+            menu.itemnumber=item.index;menu:switchItemTable(nil,nil,item.index);menu.itemnumber=nil
+            menu:onMenuSelect(item)
+        end
+        local function verify_skipped()
+            local template=require('weread.lib.plugin_util').T
+            assert(get_row(template(tr('Notes searched: %1. Files skipped: %2.'),19,5)),
+                'large, invalid or non-regular exports were not counted as skipped')
+        end
+        local before_body=menu.item_table
+        local before_body_name=before_body[focus].text
+        Worker.start=function(self,task,...)
+            return start(self,function(...) socket.sleep(1);return task(...) end,...)
+        end
+        body('Private body search marker')
+        Worker.start=start
+        wait(function() return plugin.busy_message~=nil end)
+        plugin.busy_message:onTapClose()
+        assert(not plugin._cached_chapter_open and menu.item_table==before_body and menu.page==page
+            and menu:getFocusItem().idx==focus)
+
+        body('Private body search marker')
+        plugin.library_db.accountKey=function() return 'different-profile' end
+        wait_search()
+        plugin.library_db.accountKey=account
+        assert(menu.item_table==before_body and menu.page==page and menu:getFocusItem().idx==focus,
+            'a stale account returned note text search results')
+
+        body('宽字　offline　字面(括号)　&')
+        wait_search()
+        assert(get_row(markdown),'Markdown literal punctuation or full-width case folding did not match')
+        verify_skipped()
+        assert(not get_row(older))
+        local markdown_results=menu.item_table
+        local back=input()
+        back.buttons[1][3].callback()
+        assert(menu.item_table==markdown_results,'cancel discarded active text results')
+
+        body('Private body search marker')
+        wait_search()
+        verify_skipped()
+        assert(get_row(tr('No matching note text in this batch.')) and not get_row(older))
+        local continuation=assert(get_row(tr('Continue searching note text')))
+        local added=dir..'/B-20261201-010203-1.txt'
+        write(added,'A new export invalidates the continuation.')
+        choose(continuation)
+        wait_search()
+        notice=UI:getTopmostVisibleWidget()
+        assert(notice.text==tr('The exported notes list changed. Start the text search again.'))
+        UI:close(notice)
+        assert(os.remove(added))
+
+        local batches=1
+        while not get_row(older) do
+            local next_batch=assert(get_row(tr('Continue searching note text')),'text search stopped before the old export')
+            choose(next_batch)
+            wait_search()
+            batches=batches+1
+            assert(batches<=8,'text search did not advance')
+        end
+        assert(batches>2 and not get_row('Not-a-text-export-20261201-010203-1.json'))
+        local match=assert(get_row(older))
+        assert(os.rename(older_path,older_path..'.bak'))
+        write(older_path,older_text);assert(lfs.touch(older_path,50,50))
+        choose(match)
+        notice=UI:getTopmostVisibleWidget()
+        assert(Reader.instance==reader and notice.text==tr('The exported notes file is unavailable or has changed.'))
+        UI:close(notice)
+        assert(os.remove(older_path) and os.rename(older_path..'.bak',older_path))
+        choose(assert(get_row(tr('Previous results'))))
+        wait_search()
+        assert(not get_row(older))
+        choose(assert(get_row(tr('Continue searching note text'))))
+        wait_search()
+        assert(get_row(older) and match~=get_row(older))
+        input().buttons[1][1].callback()
+        wait_search()
+        assert(#menu.item_table==128 and menu:getFocusItem().entry.text==before_body_name,
+            'clearing text search lost the original export after files were added')
+        menu:onMenuSelect(match)
+        assert(Reader.instance==reader,'a stale text match opened a file after clearing the query')
+
+        local first_budget='Budget-20261201-010203-1.txt'
+        local second_budget='Budget-20261201-010203-2.txt'
+        local marker='Only in the second large readable export.'
+        write(dir..'/'..first_budget,string.rep('A',2*1024*1024))
+        write(dir..'/'..second_budget,string.rep('B',2*1024*1024-#marker)..marker)
+        body(marker)
+        wait_search()
+        assert(get_row(tr('No matching note text in this batch.')) and not get_row(second_budget),
+            'the text scan exceeded its per-batch byte limit')
+        choose(assert(get_row(tr('Continue searching note text'))))
+        wait_search()
+        assert(get_row(second_budget),'the text scan lost a file deferred by the byte limit')
+        assert(os.remove(dir..'/'..first_budget) and os.remove(dir..'/'..second_budget))
+
         submit('CHAPTER　旧归档')
         wait(function() return not plugin._cached_chapter_open end)
         menu:onMenuSelect(menu.item_table[1])
@@ -238,6 +353,15 @@ local function run()
         reader=Reader.instance
         wait(function() return reader.weread and not reader.postReaderReadyCallback end)
         assert(#reader.document:findAllText('Private body search marker',false,3,20,false,0)==1)
+        plugin=reader.weread
+        menu=list(plugin)
+        body('宽字　offline　字面(括号)　&')
+        wait_search()
+        choose(assert(get_row(markdown)))
+        wait(function() return Reader.instance and Reader.instance.document.file==dir..'/'..markdown end)
+        reader=Reader.instance
+        wait(function() return reader.weread and not reader.postReaderReadyCallback end)
+        assert(#reader.document:findAllText('字面(括号)',false,3,20,false,0)==1)
         menu=list(reader.weread)
         UI:close(menu)
         assert(os.rename(dir,dir..'-other'))
@@ -248,7 +372,7 @@ local function run()
         UI:close(info)
         assert(os.rename(dir..'-other',dir))
         reader:onClose()
-        print('PASS: disconnected restart reopened TXT and Markdown, found older exports by name, and rejected stale selections')
+        print('PASS: disconnected restart reopened TXT and Markdown and searched across saved names and text batches')
     end
     assert(not lfs.attributes(home..'/unexpected-request'),'the exported notes flow accessed the network')
 end
