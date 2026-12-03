@@ -574,6 +574,37 @@ local ok,reason=pcall(function()
             assert(os.rename(path..'.verified',path))
             local notice=UI:getTopmostVisibleWidget()
             assert(notice and notice~=popup);UI:close(notice)
+            local cleanup=plugin.closeWeReadUI
+            local sync=plugin.progress_sync
+            local generation=sync.navigation_generation
+            replaced=false
+            plugin.closeWeReadUI=function(self)
+                cleanup(self)
+                plugin.closeWeReadUI=cleanup
+                local bytes=file_bytes(path)
+                assert(os.rename(path,path..'.verified'))
+                local output=assert(io.open(path,'wb'));assert(output:write(bytes));assert(output:close())
+                replaced=true
+            end
+            button:onTapSelectButton()
+            wait(function() return replaced and not owner.navigation end)
+            assert(require('apps/reader/readerui').instance==first_reader
+                and first_reader.document==first_document and first_document:getXPointer()==first_page
+                and sync.navigation_generation==generation,
+                'the note accepted a replacement made during menu cleanup')
+            pending_preserved()
+            assert(os.rename(path..'.verified',path))
+            notice=UI:getTopmostVisibleWidget()
+            assert(notice.text==tr('Reading position or cache changed. Please try again.'));UI:close(notice)
+            local variant=thoughts and 'thoughts' or bookmarks and 'bookmarks' or nil
+            assert(require('weread.ui.my_cloud_marks').show(plugin,id,variant))
+            wait(function() return not plugin._my_marks_loading_source end)
+            owner=assert(plugin._my_marks_owner);menu=owner.menu
+            for at,item in ipairs(menu.item_table) do if item.my_note_id==note_id(row) then index=at;break end end
+            menu:onGotoPage(menu:getPageNumber(index));menu:onMenuSelect(menu.item_table[index])
+            popup=assert(menu._shelf_popup)
+            button=assert(popup.button_table:getButtonById(thoughts and 'open_thought_quote' or bookmarks
+                and 'open_bookmark' or 'open_highlight'))
             report.partial_replacement_preserved=true
         end
         if checkpoint and mode=='live' and _i==1 then

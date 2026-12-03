@@ -60,7 +60,8 @@ require('weread.ui.cached_chapter_open').stamp=function() return stamp end
 local checks=0
 local function expect(value) checks=checks+1;assert(value,'check '..checks) end
 local function fixture(kind,from_manager)
-    tasks,jobs={},{};state={source_file='/direct/a.epub',target_file='/direct/b.epub',account='a',valid=true}
+    local account=require('weread.lib.crypto').sha256_hex('weread-library:'..scope.vid):sub(1,20)
+    tasks,jobs={},{};state={source_file='/direct/a.epub',target_file='/direct/b.epub',account=account,valid=true}
     local settings={get_book=function() return nil end,auth_scope_matches=function(_,v) return state.valid and v==scope end}
     local function new_host(file)
         local doc={file=file,page=1,isXPointerInDocument=function(_,xp) return xp=='target' end}
@@ -74,8 +75,14 @@ local function fixture(kind,from_manager)
     end
     local host=new_host(state.source_file);host._reader_session_gen=4
     local next_host=new_host(state.target_file)
-    host.openFile=function(_,path,callback) state.opened=path;state.callback=callback end
-    local owner={id='41',account='a',scope=scope,value={},thoughts=kind=='thought'}
+    host.openFile=function(self,path,callback,_book,_current,options)
+        local guard=options and options.dispatch_guard
+        if guard and not guard(false) then return false end
+        self:closeWeReadUI()
+        if guard and not guard(true) then return false end
+        state.opened=path;state.callback=callback
+    end
+    local owner={id='41',account=account,scope=scope,value={},thoughts=kind=='thought'}
     local row=kind=='thought' and {type=1,chapterUid=3,reviewId='thought',abstract='text',range='1-5'}
         or {type=kind=='bookmark' and 0 or 1,chapterUid=3,bookmarkId='bookmark',markText='text',range='1-5'}
     if from_manager then
@@ -121,6 +128,12 @@ for _,draft in ipairs({false,true}) do
     local job=table.remove(jobs,1);local result=job.fn()
     state.replaced=target;job.callback(result)
     expect(not state.opened and state.message and not state.moved)
+end
+do
+    local host,_,start,finish=fixture('mark')
+    host.closeWeReadUI=function() state.replaced=target end
+    expect(start());finish();finish()
+    expect(not state.opened and not state.moved and state.message=='Reading position or cache changed. Please try again.')
 end
 do local _,next_host,start,finish,tick,receive=fixture('mark');expect(start());finish();finish();expect(receive());next_host.ui.document.page=2;tick();expect(not state.moved and #jobs==0) end
 do local _,_,start,finish,_,receive=fixture('mark');expect(start());finish();finish();state.account='b';expect(not receive() and not state.moved) end

@@ -36,9 +36,12 @@ local function fixture(reader,thoughts)
     host.closeBusy=function() host.busy_message=nil end
     host.detectWeReadBook=function() return '41' end
     host.closeWeReadUI=function() f.closed=true;Nav.cancel(host,owner) end
-    host.openFile=function(_self,path,callback)
-        f.opened=path;f.receive=callback;f.local_departure=host._local_export_departing_document
+    host.openFile=function(_self,path,callback,_book,_current,options)
+        local guard=options and options.dispatch_guard
+        if guard and not guard(false) then return false end
         host:closeWeReadUI()
+        if guard and not guard(true) then return false end
+        f.opened=path;f.receive=callback;f.local_departure=host._local_export_departing_document
     end
     host.progress_sync.navigation_generation=0
     host.progress_sync.begin_file_resume=function(_self,options)
@@ -189,12 +192,24 @@ local next_host={ui={document={file='/cached.epub'}},settings=host.settings,libr
     progress_sync=host.progress_sync,source_navigation={},detectWeReadBook=host.detectWeReadBook,
     openSourcePosition=host.openSourcePosition,showInfo=host.showInfo}
 f.file_stamp='1:2:3:4:6' -- Opening in KOReader can change ctime.
+next_host._weread_opened_epub={document=next_host.ui.document,path='/cached.epub',stamp=f.file_stamp}
 expect(f.receive{weread=next_host,document=next_host.ui.document}==true and f.jumped,'new reader did not accept guarded target')
 expect(f.receive{weread=next_host,document=next_host.ui.document}==false,'handoff replayed')
 host,owner,f,start,complete=fixture(true);host.ui.document.file='/previous.epub';start();complete()
 expect(f.opened=='/cached.epub' and f.departed and f.local_departure==host.ui.document
     and not owner.navigation and not host._local_export_departing_document,
     'saved cross-file original did not protect the closing reader')
+for _,change in ipairs({'file','scope'}) do
+    host,owner,f,start,complete=fixture(true);host.ui.document.file='/previous.epub'
+    local close=host.closeWeReadUI
+    host.closeWeReadUI=function(self)
+        close(self)
+        if change=='file' then f.file_stamp='1:8:3:4:5' else f.valid=false end
+    end
+    expect(start(),'cross-file dispatch guard did not start');complete()
+    expect(f.closed and not f.opened and not f.departed and not owner.navigation and host.ui.document.file=='/previous.epub',
+        'a change during close was passed to the reader')
+end
 for _i,mode in ipairs({'account','scope','owner','snapshot','location','cancel','replacement'}) do
     host,owner,f,start,complete=fixture(true);start();local old=f.works[1]
     if mode=='account' then f.account='other' elseif mode=='scope' then f.valid=false
@@ -369,7 +384,8 @@ package.loaded['weread.ui.checkpoint_reading']=nil
 host,owner,f,start,complete=fixture(false,true)
 owner.scope.vid='42'
 f.missing=true
-f.native_target={path='/native-target.epub',file={path='/native-target.epub'},entry={book_id='41',chapter_uid='2'}}
+f.native_target={path='/native-target.epub',file={path='/native-target.epub',open_snapshot={archive=f.file_stamp}},
+    entry={book_id='41',chapter_uid='2'}}
 package.loaded['weread.lib.native_direct_cache']={
     valid_entry=function(entry,id,vid) return entry==f.native_target.entry and id=='41' and vid=='42' end,
     open_current=function(_,vid,entry,file) return vid=='42' and entry==f.native_target.entry and file==f.native_target.file end,

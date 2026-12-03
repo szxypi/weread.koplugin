@@ -211,7 +211,24 @@ if input.offline and not input.from_notebook and (not input.expect_failure or in
     end
 end
 local replaced=false
-if input.replace_target then
+if input.replace_target=='dispatch' then
+    local open=host.openFile
+    host.openFile=function(self,path,...)
+        self.openFile=open
+        local cleanup=self.closeWeReadUI
+        self.closeWeReadUI=function(closing)
+            cleanup(closing)
+            closing.closeWeReadUI=cleanup
+            local original=assert(io.open(path,'rb'))
+            local bytes=assert(original:read('*a'));assert(original:close())
+            assert(os.rename(path,path..'.verified'))
+            local replacement=assert(io.open(path,'wb'))
+            assert(replacement:write(bytes));assert(replacement:close())
+            replaced=path
+        end
+        return open(self,path,...)
+    end
+elseif input.replace_target then
     local Worker=require('weread.lib.memory_worker')
     local start=Worker.start
     Worker.start=function(worker,task,callback,...)
@@ -237,7 +254,12 @@ wait(function() return Reader.instance~=first or host.test_message~=nil end)
 if input.expect_failure then
     assert(host.test_message and Reader.instance==first and (not first or first.document:getCurrentPage()==before),
         'damaged target changed the original reader')
-    if input.replace_target then
+    if input.replace_target=='dispatch' then
+        assert(replaced and not owner.navigation
+            and host.test_message==tr('Reading position or cache changed. Please try again.'),
+            'final native dispatch did not reject the changed copy')
+        assert(os.rename(replaced..'.verified',replaced))
+    elseif input.replace_target then
         assert(replaced and host._my_marks_owner==owner and not owner.navigation,
             'replacing the verified target changed the saved note list')
     end

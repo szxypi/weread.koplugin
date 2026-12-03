@@ -104,6 +104,20 @@ local function cancel_reading_report(host,book_id)
         host.read_report:cancel_active_report(tostring(host:detectWeReadBook() or book_id))
     end
 end
+
+local function dispatch_options(host,owner,verified,prepare)
+    local settings,library,ui=host.settings,host.library_db,host.ui
+    local document,session=ui.document,host._reader_session_gen
+    return {dispatch_guard=function(closed)
+        if host._weread_suspended or host.settings~=settings or host.library_db~=library or host.ui~=ui
+            or ui.document~=document or host._reader_session_gen~=session or owner_key(host)~=owner.account
+            or not scope_current(host,owner) then return false end
+        if not verified() then host:showInfo(_(cache_changed));return false end
+        if closed then return prepare() end
+        return true
+    end}
+end
+
 local function open_bound(host,owner,job,result,current,from_checkpoint)
     if not current() then return end
     local function retained_current(next_host)
@@ -116,8 +130,8 @@ local function open_bound(host,owner,job,result,current,from_checkpoint)
     end
     local document,session=host.ui and host.ui.document,host._reader_session_gen or 0
     local same_reader=document and document.file==result.file
-    if not same_file(result) or same_reader and not Open.active_file_stamp(host,result.file)
-        or not retained_current(host) then
+    local function verified() return same_file(result) and retained_current(host) end
+    if not verified() or same_reader and not Open.active_file_stamp(host,result.file) then
         M.cancel(host,owner);host:showInfo(_(cache_changed));return
     end
     local account=owner.account
@@ -142,8 +156,7 @@ local function open_bound(host,owner,job,result,current,from_checkpoint)
                     and (not old_sync or old_sync.navigation_generation==departure_navigation
                         and (departure_generation==nil or old_sync.generation==departure_generation+(document and 1 or 0))
                         and old_sync.account_generation==departure_account)) then return false end
-        if next_host==host and not Open.active_file_stamp(next_host,result.file)
-            or not Open.matches_opened_file(result.file,result.file_stamp) or not retained_current(next_host) then
+        if not Open.active_file_stamp(next_host,result.file,result.file_stamp) or not retained_current(next_host) then
             next_host:showInfo(_(cache_changed));return false
         end
         local sync=next_host.progress_sync
@@ -213,25 +226,31 @@ local function open_bound(host,owner,job,result,current,from_checkpoint)
     if same_reader then
         host:closeWeReadUI();receive(host.ui)
     else
-        if old_sync then
-            local prepared=pcall(old_sync.begin_file_resume_departure,old_sync)
-            if not prepared then host:showInfo(_('Reading position is temporarily unavailable. Please try again shortly.'));return end
-            departure_navigation,departure_generation,departure_account=old_sync.navigation_generation,old_sync.generation,old_sync.account_generation
-        end
-        cancel_reading_report(host,owner.id)
+        local options=dispatch_options(host,owner,verified,function()
+            if old_sync then
+                local prepared=pcall(old_sync.begin_file_resume_departure,old_sync)
+                if not prepared then
+                    host:showInfo(_('Reading position is temporarily unavailable. Please try again shortly.'));return false
+                end
+                departure_navigation,departure_generation,departure_account=old_sync.navigation_generation,old_sync.generation,
+                    old_sync.account_generation
+            end
+            cancel_reading_report(host,owner.id)
+            return true
+        end)
         if not owner.search_results and not owner.local_search and result.file~=job.downloaded_file then
-            LocalExport.open(host,result.file,receive)
+            LocalExport.open(host,result.file,receive,options)
         else
-            host:openFile(result.file,receive)
+            host:openFile(result.file,receive,nil,nil,options)
         end
     end
 end
 local function open_direct_target(host,owner,job,result,current,local_source_sha,local_only)
+    local Cache=require('weread.lib.native_direct_cache')
+    local function verified() return Cache.open_current(host.settings,owner.scope.vid,result.entry,result.file) end
     if not current() or type(result.entry)~='table' or result.entry.book_id~=owner.id
         or result.entry.chapter_uid~=tostring(job.row.chapterUid)
-        or type(result.file)~='table' or result.file.path~=result.path
-        or not require('weread.lib.native_direct_cache').open_current(
-        host.settings,owner.scope.vid,result.entry,result.file) then return false end
+        or type(result.file)~='table' or result.file.path~=result.path or not verified() then return false end
     local Identity=require('weread.lib.book_file_identity')
     local document=host.ui.document
     local account,session=owner.account,host._reader_session_gen or 0
@@ -276,12 +295,16 @@ local function open_direct_target(host,owner,job,result,current,local_source_sha
         return true
     end
     owner.navigation=nil;close_busy(host,job)
-    local handoff=require('weread.ui.native_home_resume').for_verified_open(destination,target,owner.scope,receive)
-    cancel_reading_report(host,owner.id)
+    local handoff=require('weread.ui.native_home_resume').for_verified_open(destination,target,owner.scope,receive,
+        result.file.open_snapshot.archive)
+    local options=dispatch_options(host,owner,verified,function()
+        cancel_reading_report(host,owner.id)
+        return true
+    end)
     if result.saved_source then
-        LocalExport.open(host,destination,handoff)
+        LocalExport.open(host,destination,handoff,options)
     else
-        host:openFile(destination,handoff)
+        host:openFile(destination,handoff,nil,nil,options)
     end
     return true
 end
