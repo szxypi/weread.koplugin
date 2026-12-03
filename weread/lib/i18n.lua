@@ -2043,6 +2043,7 @@ local zh = {
     ["[Download] Selected chapters (%1)"] = "【下载】已选 %1 章",
     ["Save selected chapters for later (%1)"] = "保存下载任务（已选 %1 章）",
     ["Save download task"] = "保存下载任务",
+    ["Checking the download task…\nTap or press a key to cancel."] = "正在核对下载任务…\n点按或按键取消。",
     ["Save %1 selected chapters as a download task? Continue it from Unfinished downloads when connected."] =
         "将选中的 %1 章保存为下载任务？联网后可从“未完成下载”继续。",
     ["Download task saved. Continue it from Unfinished downloads when connected."] =

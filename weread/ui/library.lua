@@ -3800,6 +3800,7 @@ function M:showChapterDownloadSelection(book, chapters, on_downloaded)
     local NetworkLink = require('weread.lib.network_link')
     local version = require('weread.lib.book_file_identity').version(book.bookVersion)
     local selected, selected_count = {}, 0
+    local selection_revision=0
     local menu, current_items
     local search = ""
     local unfiltered_position
@@ -3822,10 +3823,15 @@ function M:showChapterDownloadSelection(book, chapters, on_downloaded)
         end
         return result
     end
+    local function cancelQueueCheck(widget)
+        local chapter_open=package.loaded['weread.ui.cached_chapter_open']
+        if chapter_open then chapter_open.cancel(self,widget) end
+    end
     local function selectChapter(uid, checked)
         if checked == (selected[uid] == true) then return end
         selected[uid] = checked or nil
         selected_count = selected_count + (checked and 1 or -1)
+        selection_revision=selection_revision+1
         return true
     end
 
@@ -3899,24 +3905,31 @@ function M:showChapterDownloadSelection(book, chapters, on_downloaded)
         if not NetworkLink.available(self) then
             local action=_('Save download task')
             local confirmation
+            local page,items,revision=menu.page,menu.item_table,selection_revision
+            local function selection_current()
+                return current() and menu.page==page and menu.item_table==items and selection_revision==revision
+            end
+            local function finished(result)
+                if not selection_current() or menu._shelf_popup then return end
+                if result=='queued' then
+                    UIManager:close(menu)
+                    self:showInfo(_('Download task saved. Continue it from Unfinished downloads when connected.'))
+                elseif result=='already_queued' then
+                    self:showInfo(_('This task is already in Unfinished downloads.'))
+                elseif result=='retained' then
+                    self:showInfo(_('This task is already in Saved partial downloads.'))
+                else
+                    self:showInfo(_('Could not save the download task. Check the saved catalog or unfinished downloads.'))
+                end
+            end
             confirmation=ConfirmBox:new{
                 text=T(_('Save %1 selected chapters as a download task? Continue it from Unfinished downloads when connected.'),#targets),
                 ok_text=action,cancel_text=_('Cancel'),keep_dialog_open=true,
                 ok_callback=self:safeCallback(action,function()
-                    if not current() or not Popup.current(menu,confirmation) then return end
+                    if not selection_current() or not Popup.current(menu,confirmation) then return end
                     Popup.close(menu)
-                    local result=require('weread.ui.download_recovery').queueSelection(self,book,targets,chapters,version,current)
-                    if not current() then return end
-                    if result=='queued' then
-                        UIManager:close(menu)
-                        self:showInfo(_('Download task saved. Continue it from Unfinished downloads when connected.'))
-                    elseif result=='already_queued' then
-                        self:showInfo(_('This task is already in Unfinished downloads.'))
-                    elseif result=='retained' then
-                        self:showInfo(_('This task is already in Saved partial downloads.'))
-                    else
-                        self:showInfo(_('Could not save the download task. Check the saved catalog or unfinished downloads.'))
-                    end
+                    return require('weread.ui.download_recovery').queueSelection(self,book,targets,chapters,version,menu,
+                        function() return selection_current() and not menu._shelf_popup end,finished)
                 end),
                 cancel_callback=function() if Popup.current(menu,confirmation) then Popup.close(menu) end end,
             }
@@ -3970,6 +3983,7 @@ function M:showChapterDownloadSelection(book, chapters, on_downloaded)
     end
     local choose = self:safeCallback(_("Select chapters to download"), function(item)
         if type(item) ~= "table" or current_items[item.idx] ~= item or not current() or menu._shelf_popup then return end
+        cancelQueueCheck(menu)
         ChapterSearch.cancel(self, menu)
         if item.download then
             if not selecting_range then download() end
@@ -4030,7 +4044,15 @@ function M:showChapterDownloadSelection(book, chapters, on_downloaded)
                 end,current)
             end
         end
+        if menu.onGotoPage then
+            local goto_page=menu.onGotoPage
+            menu.onGotoPage=function(widget,page,...)
+                if page~=widget.page then cancelQueueCheck(widget) end
+                return goto_page(widget,page,...)
+            end
+        end
         menu.onLeftButtonTap = function()
+            cancelQueueCheck(menu)
             ChapterSearch.prompt(self, menu, search, current, filter_titles, function(query, indices, title_counts)
                 if search == "" then
                     local focus = menu:getFocusItem()
@@ -4052,6 +4074,7 @@ function M:showChapterDownloadSelection(book, chapters, on_downloaded)
         menu.onCloseWidget=function(widget,...)
             ChapterSearch.cancel(self, widget)
             widget._weread_closed=true
+            cancelQueueCheck(widget)
             DownloadStatus.cancel(self,widget)
             if self._chapter_download_selection==widget then self._chapter_download_selection=nil end
             Popup.close(widget)

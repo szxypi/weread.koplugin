@@ -293,36 +293,43 @@ local function same_selection(selected,catalog)
     return true
 end
 
-function M.queueSelection(host,book,targets,chapters,version,page_current)
+function M.queueSelection(host,book,targets,chapters,version,owner,page_current,done)
     local settings,db=host.settings,host.library_db
     local scope=settings:get_auth_scope()
     local id=Access.display_book_id(book.book_id or book.bookId)
+    local catalog=book.chapters
     local function current()
         return page_current() and not host._weread_suspended and host.settings==settings and host.library_db==db
             and settings:auth_scope_matches(scope) and FileIdentity.version(book.bookVersion)==version
-            and Access.display_book_id(book.book_id or book.bookId)==id
+            and Access.display_book_id(book.book_id or book.bookId)==id and book.chapters==catalog
     end
-    if not scope or not db or not id or not current() then return end
-    local selected,complete=Reading.catalog(targets),Reading.catalog(chapters)
-    if not same_selection(selected,complete) then return end
-    local identity=Plan.standard_catalog(id,version,selected)
-    if not identity then return end
-    identity.catalog_digest=Plan.selectionCatalogDigest(complete)
-    local store=Plan:new(db,scope,'selected')
-    local slot=store:catalogSlot(identity)
-    if not slot then return end
-    local function existing(record)
-        if not record or not store:range(record,identity) or record.version~=version
-            or not Plan.matchesSelectionCatalog(record,version,complete) then return end
-        return record.saved_only and 'retained' or 'already_queued'
+    if not scope or not db or not id or not current() then return done() end
+    local function publish(identity)
+        if type(identity)~='table' or identity.book_id~=id or identity.version~=version
+            or identity.chapter_count~=#targets or type(identity.catalog_digest)~='string' then return end
+        local store=Plan:new(db,scope,'selected')
+        local slot=store:catalogSlot(identity)
+        if not slot then return end
+        local function existing(record)
+            if not record or not store:range(record,identity) or record.version~=version
+                or record.catalog_digest and record.catalog_digest~=identity.catalog_digest then return end
+            return record.saved_only and 'retained' or 'already_queued'
+        end
+        local slotted=store:read(id,current,slot)
+        if slotted then return existing(slotted) end
+        local legacy=existing(store:read(id,current))
+        if legacy then return legacy end
+        if store:begin(identity,nil,nil,current,slot) then return 'queued' end
+        -- A concurrent save of the same task is a success. Never overwrite it.
+        return existing(store:read(id,current,slot))
     end
-    local slotted=store:read(id,current,slot)
-    if slotted then return existing(slotted) end
-    local legacy=existing(store:read(id,current))
-    if legacy then return legacy end
-    if store:begin(identity,nil,nil,current,slot) then return 'queued' end
-    -- A concurrent save of the same task is a success. Never overwrite it.
-    return existing(store:read(id,current,slot))
+    return require('weread.ui.cached_chapter_open').start(host,owner,current,function()
+        local selected,complete=Reading.catalog(targets),Reading.catalog(chapters)
+        if same_selection(selected,complete) then return Plan.selectionQueueIdentity(id,version,selected,complete) end
+    end,function(identity)
+        local result=publish(identity)
+        if current() then done(result) end
+    end,{max_bytes=512*1024,message=_('Checking the download task…\nTap or press a key to cancel.')})
 end
 
 local function close_confirmation(host,owner)

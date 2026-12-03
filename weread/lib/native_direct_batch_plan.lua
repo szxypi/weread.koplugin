@@ -132,7 +132,7 @@ function M:range(record,catalog)
         and (record.version==catalog.version
             or not record.catalog_digest and self.kind~='eink' and (record.version==0 or catalog.version==0))
         and record.digest==catalog.reading_digest
-        and record.count==#catalog.chapters
+        and record.count==(catalog.chapter_count or #catalog.chapters)
         and (self.kind~='selected' or record.selection==catalog.selection) then
         return {first=record.first,last=record.last}
     end
@@ -212,6 +212,27 @@ function M.matchesSelectionCatalog(record,version,chapters)
     return record.version==version and record.catalog_digest==M.selectionCatalogDigest(chapters)
 end
 
+local function selection_label(chapters)
+    local clip=require('weread.lib.protocol').utf8_substr
+    local start_title=clip(chapters[1].title,24)
+    local end_title=clip(chapters[#chapters].title,24)
+    if start_title~='' and end_title~='' then
+        return #chapters==1 and start_title or start_title..' – '..end_title
+    end
+end
+
+-- A worker can return the selected task without copying the catalog back
+-- into the UI process. begin() still validates the complete profile row.
+function M.selectionQueueIdentity(id,version,selected,complete)
+    local identity=M.standard_catalog(id,version,selected)
+    if not identity then return end
+    identity.chapter_count=#selected
+    identity.chapter_label=selection_label(selected)
+    identity.catalog_digest=M.selectionCatalogDigest(complete)
+    identity.chapters=nil
+    return identity
+end
+
 function M:selectChapters(id,version,chapters,reference,guard)
     if self.kind~='selected' or type(reference)~='table' then return end
     local record=reference.book_id==id and self:read(id,guard,reference.slot)
@@ -235,22 +256,18 @@ function M:begin(catalog,range,expected,guard,slot)
         or range~=nil and type(range)~='table'
         or slot~=nil and slot~=self:catalogSlot(catalog)
         or expected~=nil and (not self:verified(expected,id) or expected.slot~=slot) then return end
-    local first,last=1,#catalog.chapters
+    if catalog.chapter_count~=nil and (self.kind~='selected' or not slot or not hex(catalog.catalog_digest,64)) then return end
+    local count=catalog.chapter_count or #catalog.chapters
+    local first,last=1,count
     if range then first,last=range.first,range.last end
     local record={schema=1,account=self.account,book_id=id,version=catalog.version,digest=catalog.reading_digest,
-        count=#catalog.chapters,first=first,last=last,revision=revision(),slot=slot}
+        count=count,first=first,last=last,revision=revision(),slot=slot}
     if self.kind=='eink' then record.downloadable=downloadable_flags(catalog.chapters,first,last) end
     if self.kind=='selected' then
         record.selection=catalog.selection
         record.catalog_digest=catalog.catalog_digest
-        if slot and #catalog.chapters>0 then
-            local clip=require('weread.lib.protocol').utf8_substr
-            local start_title=clip(catalog.chapters[1].title,24)
-            local end_title=clip(catalog.chapters[#catalog.chapters].title,24)
-            if start_title~='' and end_title~='' then
-                record.chapter_label=#catalog.chapters==1 and start_title or start_title..' – '..end_title
-            end
-        end
+        if catalog.chapter_count then record.chapter_label=catalog.chapter_label
+        elseif slot and count>0 then record.chapter_label=selection_label(catalog.chapters) end
     end
     if not self:verified(record,id) or expected and expected.revision==record.revision then return end
     local ok,saved=pcall(self.library.compareProfileState,self.library,name,expected,record,true)
