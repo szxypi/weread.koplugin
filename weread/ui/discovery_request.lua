@@ -101,6 +101,22 @@ function M.search_saved_books(host,source,keyword,current,done,cursor)
     return load_saved(host,current,function() return Cache.search_books(host,keyword,cursor) end,done,false,source)
 end
 
+function M.read_saved_search(host,source,keyword,public,current,done)
+    if not current() then return false end
+    local account=host.library_db:accountKey()
+    if not account then done(nil);return false end
+    local query={kind='search',keyword=keyword,public_only=public}
+    local function live() return account==host.library_db:accountKey() and current() end
+    M.cancel(host)
+    return load_saved(host,live,function() return Cache.read(host,query,0) end,function(value)
+        -- The cache can fall back to a public result for an ordinary search.
+        -- An explicit request from history must match the recorded mode.
+        if not saved_view(value,account) or not is_visible_batch(value,query,0) then done(nil);return end
+        value._cached_covers_only=true
+        done(value)
+    end,false,source)
+end
+
 function M.cancel_search_source(host,source)
     local operation=host.discovery_request_context
     if operation and operation.source==source then M.cancel(host) end
@@ -153,7 +169,10 @@ function M.load(host,kind,keyword,cursor,previous,refresh,context,batch_directio
         return load_saved(host,cached_current,function() return Cache.read(host,query,cursor,continuation) end,
             function(value)
                 local opened=saved_view(value,account) and value.kind==kind and value.cursor==cursor
-                if opened then Navigation.show(host,value,origin,continuation,batch_direction) end
+                if opened then
+                    if continuation and continuation._cached_covers_only then value._cached_covers_only=true end
+                    Navigation.show(host,value,origin,continuation,batch_direction)
+                end
                 done(opened)
             end)
     end

@@ -3,6 +3,7 @@ return function(host,mode,pump,evidence)
     local UI=require('ui/uimanager')
     local H=require('weread.lib.recent_searches')
     local Popup=require('weread.ui.shelf_popup')
+    local tr=require('weread.lib.plugin_util').tr
     local show_info=host.showInfo
     local keyboard_setting=G_reader_settings:readSetting('virtual_keyboard_enabled')
     G_reader_settings:saveSetting('virtual_keyboard_enabled',true)
@@ -16,6 +17,14 @@ return function(host,mode,pump,evidence)
         local view,input=home()
         input.buttons[3][1].callback()
         return view,assert(host._discovery_menu,'recent search menu missing')
+    end
+    local function choose(menu,row,button)
+        menu:onMenuHold(row)
+        local dialog=assert(menu._shelf_popup,'recent search options did not open')
+        local action=dialog.buttons[button or 2][1]
+        assert(action.text==tr(button==1 and 'Open saved results' or 'Remove'))
+        action.callback()
+        return menu._shelf_popup
     end
     if mode=='live' then
         local snapshot,err,account,original=H.list(host);assert(not err and H.clear(host,snapshot,account,original))
@@ -49,9 +58,9 @@ return function(host,mode,pump,evidence)
         local stale=menu.item_table[1].callback;stale()
         host.library_db.accountKey=account_key
         assert(host._discovery_menu==menu,'stale account action changed the menu')
-        menu:onMenuHold(menu.item_table[1]);local confirm=assert(UI:getTopmostVisibleWidget());confirm.cancel_callback()
+        local confirm=assert(choose(menu,menu.item_table[1]));confirm.cancel_callback()
         assert(#H.list(host).entries==2,'cancelled removal changed history')
-        menu:onMenuHold(menu.item_table[1]);confirm=assert(UI:getTopmostVisibleWidget());confirm.ok_callback()
+        confirm=assert(choose(menu,menu.item_table[1]));confirm.ok_callback()
         menu=assert(host._discovery_menu);assert(#menu.item_table==2 and #H.list(host).entries==1,'removal failed')
         menu:onMenuSelect(menu.item_table[2]);confirm=assert(UI:getTopmostVisibleWidget());confirm.ok_callback()
         assert(#H.list(host).entries==0,'clear failed')
@@ -62,7 +71,7 @@ return function(host,mode,pump,evidence)
         _,menu=open_recent();menu:onGotoPage(2)
         local index=menu:getFirstVisibleItemIndex()+1
         local removed,successor=menu.item_table[index],menu.item_table[index+1]
-        menu:onMenuHold(removed);confirm=assert(UI:getTopmostVisibleWidget());confirm.ok_callback()
+        confirm=assert(choose(menu,removed));confirm.ok_callback()
         local focus=assert(menu:getFocusItem())
         assert(host._discovery_menu==menu and menu.page==2 and focus.idx==index
             and focus.entry.text==successor.text and #H.list(host).entries==H.LIMIT-1,
@@ -71,17 +80,83 @@ return function(host,mode,pump,evidence)
         menu:onMenuSelect(menu.item_table[#menu.item_table])
         assert(host._discovery_menu==menu and not menu._shelf_popup,
             'hidden or stale history action triggered a search or confirmation')
-        menu:onMenuHold(focus.entry);confirm=assert(UI:getTopmostVisibleWidget())
+        confirm=assert(choose(menu,focus.entry))
         assert(H.record(host,successor.text,true),'could not seed a concurrent public search')
         confirm.ok_callback()
         focus=assert(menu:getFocusItem())
         assert(menu.page==2 and focus.idx==index+1 and focus.entry.text==successor.text
             and not H.list(host).entries[focus.idx].public and #H.list(host).entries==H.LIMIT,
             'concurrent refresh focused the wrong search mode or lost an entry')
-        menu:onMenuHold(focus.entry);confirm=assert(UI:getTopmostVisibleWidget())
+        confirm=assert(choose(menu,focus.entry))
         Popup.close(host.shelf_view);confirm.ok_callback()
         assert(not host._discovery_menu and not menu._shelf_popup and #H.list(host).entries==H.LIMIT,
             'closed history confirmation changed stored terms')
+
+        local cache=require('weread.lib.discovery_cache'):new(host.library_db,host.client)
+        local keyword='同词的两种查询'
+        local function result(source,id,cursor,more)
+            return {kind='search',keyword=keyword,cursor=cursor,next_cursor=cursor+1,has_more=more,
+                source_kind=source,loaded_at=os.time(),books={{bookId=id,title='离线合成书目 '..id,author='',
+                    category='',cover='https://cdn.weread.qq.com/fixture-history-cover.png'}}}
+        end
+        local public_first=result('public','SYN-RECENT-PUBLIC-1',0,true)
+        public_first._cache_generation=assert(cache:write(public_first))
+        assert(cache:write(result('public','SYN-RECENT-PUBLIC-2',1,false),public_first,true))
+        assert(H.record(host,keyword,false) and H.record(host,keyword,true))
+        for i=9,1,-1 do assert(H.record(host,'候选查询 '..i,false)) end
+        local function find_result(list,public)
+            local mode_text=tr(public and 'Public search' or 'WeRead search')
+            for row_index,row in ipairs(list.item_table) do
+                if row.text==keyword and row.mandatory==mode_text then return row_index,row end
+            end
+        end
+        _,menu=open_recent()
+        local original_menu=menu
+        local normal_index,normal_row=find_result(menu,false)
+        menu:onGotoPage(menu:getPageNumber(normal_index))
+        local standby_page=menu.page
+        assert(standby_page>1,'recent cache selection stayed on first page')
+        local old_link,old_run,old_covers=host.isNetworkLinkAvailable,host.runOnlineTask,host.fetchVisibleShelfCovers
+        local message,cover_prefetches=nil,0
+        host.showInfo=function(_,text) message=text end
+        host.isNetworkLinkAvailable=function() return true end
+        host.runOnlineTask=function() error('opening a saved result started an online request') end
+        host.fetchVisibleShelfCovers=function(plugin,view,...)
+            if view._discovery_tab=='store' then cover_prefetches=cover_prefetches+1;return end
+            return old_covers(plugin,view,...)
+        end
+        choose(menu,normal_row,1)
+        pump(function() return not host.discovery_loading end)
+        assert(host._discovery_menu==menu and menu.page==standby_page and not host.discovery_state
+            and message==tr('No saved results for this search. Search online to save them.'),
+            'ordinary history used the public batch or lost its position after a cache miss')
+        local public_index,public_row=find_result(menu,true)
+        menu:onGotoPage(menu:getPageNumber(public_index))
+        choose(menu,public_row,1)
+        pump(function() return not host.discovery_loading end)
+        local first=assert(host.discovery_state)
+        assert(first.cached and first.source_kind=='public' and first.books[1].bookId=='SYN-RECENT-PUBLIC-1'
+            and cover_prefetches==0,'public history opened the wrong batch or prefetched its cover')
+        host:loadDiscoveryBatch(first.kind,first.keyword,first.next_cursor,false,false,first,1)
+        pump(function() return not host.discovery_loading end)
+        assert(host.discovery_state.cached and host.discovery_state.books[1].bookId=='SYN-RECENT-PUBLIC-2'
+            and cover_prefetches==0,'second local batch changed source or prefetched its cover')
+        host.isNetworkLinkAvailable=old_link
+        host.shelf_view:onClose()
+        pump(function() return host._discovery_menu and host._discovery_menu~=original_menu end)
+        menu=host._discovery_menu
+        focus=assert(menu:getFocusItem())
+        assert(menu.page==menu:getPageNumber(public_index) and focus.idx==public_index
+            and focus.entry.mandatory==tr('Public search'),'Back lost the selected history mode or page')
+        assert(cache:write(result('native','SYN-RECENT-NATIVE',0,false)))
+        normal_index,normal_row=find_result(menu,false)
+        menu:onGotoPage(menu:getPageNumber(normal_index))
+        choose(menu,normal_row,1)
+        pump(function() return not host.discovery_loading end)
+        assert(host.discovery_state.cached and host.discovery_state.source_kind=='native'
+            and host.discovery_state.books[1].bookId=='SYN-RECENT-NATIVE' and cover_prefetches==0,
+            'ordinary history did not open its own saved copy')
+        host.runOnlineTask,host.fetchVisibleShelfCovers=old_run,old_covers
         if per_page==nil then G_reader_settings:delSetting('items_per_page')
         else G_reader_settings:saveSetting('items_per_page',per_page) end
     end

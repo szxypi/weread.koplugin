@@ -334,7 +334,7 @@ function M:showDiscoveryPage(tab, books, options)
             end,
         })
     elseif self.cancelShelfProgress then self:cancelShelfProgress() end
-    if cover_mode and not downloads then
+    if cover_mode and not downloads and not (state and state._cached_covers_only) then
         self:fetchVisibleShelfCovers(view, books, { on_redraw = redraw },
             { page = page, page_size = layout.page_size, paths = cover_paths })
     end
