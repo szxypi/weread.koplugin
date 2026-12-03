@@ -80,6 +80,7 @@ function M:openReaderChapter(book, chapter, options)
                 or 'Chapter unavailable offline'),
             unavailable_chapter = tostring(chapter_uid),
             current_chapter = options.get_current_chapter and options.get_current_chapter(),
+            adjacent = options.get_saved_direction and options.get_saved_direction(),
             is_current = picker_current,
         })
     end
@@ -205,6 +206,7 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
             subtitle = downloads and downloads.subtitle,
             unavailable_chapter = downloads and downloads.unavailable_chapter,
             current_chapter = earlier_chapter or current_chapter or downloads and downloads.current_chapter,
+            adjacent = downloads and downloads.adjacent,
             earlier_version = earlier_version,
             file = file_path,
         })

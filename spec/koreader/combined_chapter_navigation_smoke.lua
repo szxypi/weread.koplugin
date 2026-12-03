@@ -300,12 +300,36 @@ return function(reader,host,book,id,pump,clean,set_offline)
     press_progress('progress_next_chapter')
     pump(function() return reader.document:isXPointerInCurrentPage(first) end)
     assert(Reader.instance==original_reader,'contiguous navigation reopened the partial EPUB')
+    local font_size=G_reader_settings:readSetting('items_font_size')
+    G_reader_settings:saveSetting('items_per_page',1)
+    G_reader_settings:saveSetting('items_font_size',20)
     press_progress('progress_next_chapter')
     pump(function() return host._saved_chapter_menu~=nil end)
     local missing=assert(host._saved_chapter_menu)
     assert(missing.subtitle==require('weread.lib.plugin_util').tr('Chapter unavailable offline')
         and Reader.instance==original_reader and reader.document:isXPointerInCurrentPage(first),
         'the progress panel skipped the missing chapter or replaced the reader')
+    local tr=require('weread.lib.plugin_util').tr
+    local suggested=assert(missing:getFocusItem()).entry
+    assert(missing.page>1 and suggested.chapter_id=='4' and suggested.text:find(tr('Next saved chapter'),1,true)==1,
+        'the ordinary saved chapter picker did not focus the next verified chapter')
+    if os.getenv('WEREAD_TEST_ORDINARY_GAP_SHOT')=='1' then
+        UI:forceRePaint()
+        require('device').screen:shot(assert(os.getenv('WEREAD_EVIDENCE'))..'/ordinary-offline-gap.png')
+    end
+    local suggested_page,current_page=missing.page,reader:getCurrentPage()
+    missing:onMenuSelect(suggested)
+    assert(host._cached_chapter_open and host._cached_chapter_open.owner==missing)
+    missing:onGotoPage(1);missing:onGotoPage(suggested_page)
+    assert(not host._cached_chapter_open and reader:getCurrentPage()==current_page,
+        'visiting another page of the saved picker kept the old selection alive')
+    missing:onMenuSelect(suggested)
+    pump(function() return reader.document:isXPointerInCurrentPage(target) end)
+    assert(Reader.instance==reader and not host.downloader._active_job,
+        'selecting the recommendation did not open the verified saved chapter')
+    G_reader_settings:saveSetting('items_per_page',perpage)
+    G_reader_settings:saveSetting('items_font_size',font_size)
+    select_chapter(host,latest,2);pump(function() return reader.document:isXPointerInCurrentPage(first) end)
     clean(reader)
     local view_mode=reader.view.view_mode
     reader:handleEvent(Event:new('SetViewMode','scroll'))
@@ -326,6 +350,15 @@ return function(reader,host,book,id,pump,clean,set_offline)
     clean(reader)
     select_chapter(host,latest,4);pump(function() return reader.document:isXPointerInCurrentPage(target) end)
     assert(host.progress_sync.file_resume and host.progress_sync.file_resume.preserve_only)
+    local page=reader:getCurrentPage()
+    press_quick('previous_chapter')
+    pump(function() return host._saved_chapter_menu~=nil end)
+    local backwards=assert(host._saved_chapter_menu)
+    local previous=assert(backwards:getFocusItem()).entry
+    assert(Reader.instance==reader and reader:getCurrentPage()==page and previous.chapter_id=='2'
+        and previous.text:find(tr('Previous saved chapter'),1,true)==1,
+        'backward offline navigation did not focus the closest preceding saved chapter')
+    print('PASS: ordinary EPUB skips no pages automatically and focuses the nearest saved chapter in both directions')
     clean(reader)
     local action=G_reader_settings:readSetting('end_document_action')
     local function turn_past_end(mode)

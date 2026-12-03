@@ -29,6 +29,7 @@ function M.write(result, send)
             return false
         end
     end
+    if result.suggested and not append(('suggest %d\n'):format(result.suggested)) then return false end
     local verification = result.verification
     if verification and (not append(('verify %d\n'):format(#verification)) or not append(verification)) then return false end
     return append('end\n') and send(table.concat(parts))
@@ -36,7 +37,7 @@ end
 
 function M.reader()
     local rows, header = {}, ''
-    local sizes, field, remaining, pieces, row, result, verifying, verification
+    local sizes, field, remaining, pieces, row, result, verifying, verification, suggested
     local names = {'chapterUid', 'title', 'cached_path', 'retained_stamp'}
     local function receive(bytes)
         local offset = 1
@@ -50,14 +51,19 @@ function M.reader()
                 if not newline then return true end
                 offset = newline + 1
                 local verification_length = tonumber(header:match('^verify (%d+)$'))
+                local suggested_index = tonumber(header:match('^suggest (%d+)$'))
                 if header == 'end' then
-                    result = {rows=rows,verification=verification}
+                    result = {rows=rows,verification=verification,suggested=suggested}
                 elseif header == 'missing' and #rows == 0 and not verification then
                     result = {missing=true}
+                elseif suggested_index then
+                    if suggested or verification or suggested_index<1 or suggested_index>#rows then return false end
+                    suggested = suggested_index
                 elseif verification_length then
                     if verification or verification_length < 1 or verification_length > MAX_VERIFICATION then return false end
                     sizes, remaining, pieces, verifying = {}, verification_length, {}, true
                 else
+                    if suggested then return false end
                     local id, title, path, position, checkpoint = header:match('^(%d+) (%d+) (%d+) (%d+) ([01])$')
                     local stamp
                     if not id then

@@ -1,7 +1,7 @@
 package.path = './?.lua;' .. package.path
 local Transfer = require('weread.lib.saved_chapter_transfer')
 
-local payload = {verification='01?\n1:2:300:40:41\n'..('a'):rep(64)..'\n/cache/含空格\n原书.epub',rows={
+local payload = {suggested=3,verification='01?\n1:2:300:40:41\n'..('a'):rep(64)..'\n/cache/含空格\n原书.epub',rows={
     {chapterUid='9007199254740993', title='两行\n正文\0和表情 📖', position=4,
         cached_path='/cache/含空格\n原书.epub'},
     {chapterUid='CB_legacy', title='Recovered chapter'},
@@ -16,7 +16,7 @@ for width=1,#wire do
     for offset=1,#wire,width do assert(receive(wire:sub(offset,offset+width-1))) end
     local result = assert(finish(true))
     local rows = result.rows
-    assert(result.verification==payload.verification)
+    assert(result.verification==payload.verification and result.suggested==payload.suggested)
     assert(#rows==4 and not finish(false))
     for index,expected in ipairs(payload.rows) do
         for key,value in pairs(expected) do assert(rows[index][key]==value,key) end
@@ -39,7 +39,9 @@ for _,raw in ipairs({'','1 2 0 1 0\n1z','1 2 0 1 1\n1z\n','mi','end\nextra','end
     '1 1 0 0 0\n1xmissing\n','1 1 1 4 1\n1xyend\n','1 1 0 0 2\n1xend\n',
     '1 1 1 4 1 9\n1xy1:2:3:4:5end\n','1 1 0 0 0 9\n1x1:2:3:4:5end\n',
     '1 1 1 0 0 1\n1xyZend\n',
-    'verify 0\nend\n','verify 100000\nend\n','verify 2\nx','verify 1\nxverify 1\nyend\n'}) do
+    'verify 0\nend\n','verify 100000\nend\n','verify 2\nx','verify 1\nxverify 1\nyend\n',
+    'suggest 0\nend\n','suggest 1\nend\n','1 1 0 0 0\n1xsuggest 2\nend\n',
+    '1 1 0 0 0\n1xsuggest 1\nsuggest 1\nend\n','1 1 0 0 0\n1xsuggest 1\n1 1 0 0 0\n2yend\n'}) do
     receive,finish=Transfer.reader()
     assert(not receive(raw) or not finish(true),'incomplete or malformed stream was published')
 end

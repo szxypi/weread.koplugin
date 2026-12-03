@@ -95,6 +95,14 @@ function M.start(host,book_id,expected,direction,still_current,on_unavailable)
         end
         local chapter=result.chapter
         if type(chapter)~='table' or type(chapter.chapterUid)~='string' then return on_unavailable('changed') end
+        local function saved_direction()
+            local origin=verified_origin()
+            if not origin then return end
+            local identity=require('weread.lib.book_file_identity').read_document(viewport.document,request.book_id)
+            if identity.book_id==request.book_id and identity.file_id~='' and identity.book_version>0 then
+                return {origin=origin,direction=direction,version=identity.book_version,catalog=result.catalog}
+            end
+        end
         if earlier then
             if not (from_download or from_retained) or not result.catalog.previous_version or result.catalog.version~=earlier then
                 return on_unavailable('changed')
@@ -110,7 +118,8 @@ function M.start(host,book_id,expected,direction,still_current,on_unavailable)
                     uid=chapter.chapterUid,version=earlier,
                 },verified_order,{owner=viewport.ui,load_book=load_book,on_unavailable=function()
                     return host:showEndOfBookDialog(request.book_id,nil,{subtitle=_('Chapter unavailable offline'),
-                        current_chapter=result.file_uid,unavailable_chapter=chapter.chapterUid,is_current=current})
+                        current_chapter=result.file_uid,unavailable_chapter=chapter.chapterUid,is_current=current,
+                        adjacent=saved_direction()})
                 end})
             end
             if from_retained then return open_retained() end
@@ -122,7 +131,7 @@ function M.start(host,book_id,expected,direction,still_current,on_unavailable)
         return host:openReaderChapter(book,chapter,{cached_only=from_download or expected and expected.from_download,
             cached_only_current=offline_guard,
             preserve_catalog=from_download,catalog_current=catalog_current,
-            get_current_chapter=verified_origin,is_current=current})
+            get_current_chapter=verified_origin,get_saved_direction=saved_direction,is_current=current})
     end,{max_bytes=65536,message=_('Checking chapter order…\nTap or press a key to cancel.')})
     return true
 end

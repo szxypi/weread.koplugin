@@ -2954,19 +2954,23 @@ local function chapter_cache_lookup(host,book,exact_version)
             copies[#copies+1]={path=path,proof=proof}
         end
     end
-    return function(uid)
+    return function(uid,version)
+        version=version or exact_version
         for _,path in ipairs({ReadAccess.cached_chapter_candidates(book.cached_chapters,uid)}) do
             if file_exists(path) and claims.usable(book,path,uid,cache,true) then
                 local proof=claims.inspect(book,path,cache,true)
-                if same_edition(proof) and check_container(path) and check_body(path,uid,proof) then
-                    return true,path
+                if (not version or proof.book_version==version) and check_container(path) and check_body(path,uid,proof) then
+                    return true,path,proof.book_version
                 end
             end
         end
         local ok,id=pcall(identity.identifier,uid,true)
         if ok then
             for _,copy in ipairs(copies) do
-                if copy.proof.items['chapter_'..id]==true and check_body(copy.path,id,copy.proof) then return true end
+                if (not version or copy.proof.book_version==version)
+                    and copy.proof.items['chapter_'..id]==true and check_body(copy.path,id,copy.proof) then
+                    return true,nil,copy.proof.book_version
+                end
             end
         end
         return false
@@ -2987,17 +2991,22 @@ local function scan_chapter_downloads(host,book,chapters)
     end
 end
 
-local function saved_chapter_rows(host, book, book_id, unavailable_chapter, current, include_paths, exact_version)
+local function saved_chapter_rows(host, book, book_id, unavailable_chapter, current, include_paths, exact_version, suggested_version)
     local identity = require('weread.lib.reader_context')
     local is_cached, copies, verification = chapter_cache_lookup(host, book, exact_version)
     local rows, missing_titles = {}, {}
-    local available, paths, ids, spine = {}, {}, {}, {}
+    local available, paths, versions, ids, spine = {}, {}, {}, {}, {}
     local function remember(uid)
         local ok,id=pcall(identity.identifier,uid,true)
         if not ok or id==unavailable_chapter then return nil end
         if available[id]==nil then
-            available[id],paths[id]=is_cached(id)
-            if available[id] then ids[#ids+1]=id end
+            available[id],paths[id],versions[id]=is_cached(id)
+            if available[id] then
+                if suggested_version and versions[id]~=suggested_version and is_cached(id,suggested_version) then
+                    versions[id]=suggested_version
+                end
+                ids[#ids+1]=id
+            end
         end
         if available[id] then return id end
     end
@@ -3011,10 +3020,12 @@ local function saved_chapter_rows(host, book, book_id, unavailable_chapter, curr
     end
     for uid in pairs(type(book.cached_chapters)=='table' and book.cached_chapters or {}) do remember(uid) end
     local checkpoints,checkpoint_catalog=require('weread.ui.checkpoint_reading').available(
-        host,book_id,book,current,available,{include_catalog=true,exact_version=exact_version})
+        host,book_id,book,current,available,{
+            include_catalog=true,exact_version=exact_version,include_verified_versions=suggested_version~=nil})
     checkpoints[unavailable_chapter or '']=nil
-    for id in pairs(checkpoints) do
+    for id,checkpoint in pairs(checkpoints) do
         available[id]=true
+        versions[id]=checkpoint.verified_version
         ids[#ids+1]=id
     end
     if #ids==0 then return rows,missing_titles,full_paths,verification() end
@@ -3029,6 +3040,7 @@ local function saved_chapter_rows(host, book, book_id, unavailable_chapter, curr
             title=T(_('Chapter ID %1'),id)
         end
         rows[#rows + 1] = { chapterUid = id, position = position, title = title, checkpoint = checkpoint_title~=nil or nil,
+            verified_version = versions[id],
             cached_path = include_paths and not checkpoint_title and paths[id] or nil }
     end
 
@@ -3092,7 +3104,7 @@ local function earlier_saved_chapter_rows(host,book,book_id,reader,current)
             if counts[copy.uid]>1 then title=title..' · '..T(_('Copy %1'),ordinal[copy.uid]) end
             local position=positions[copy.uid]
             rows[#rows+1]={chapterUid=copy.uid,title=title,position=position,order=position or copy.order,
-                cached_path=copy.path,retained_stamp=copy.stamp}
+                cached_path=copy.path,retained_stamp=copy.stamp,verified_version=reader.earlier_version}
         end
     end
     for _entry_index,entry in ipairs(saved) do
@@ -3108,6 +3120,40 @@ local function earlier_saved_chapter_rows(host,book,book_id,reader,current)
         return #a.chapterUid<#b.chapterUid or #a.chapterUid==#b.chapterUid and a.chapterUid<b.chapterUid
     end)
     return rows
+end
+
+local function nearest_saved_chapter(host,reader,rows,source)
+    local hint=reader and reader.adjacent
+    if not hint or hint.direction~=-1 and hint.direction~=1 then return end
+    local book=source.load_book()
+    if not source.adjacent_current(book) then return end
+    local Catalog=require('weread.lib.cached_catalog_snapshot')
+    local stamp=require('weread.ui.cached_chapter_open').stamp
+    -- File fallback adds the loaded chapters to its book argument. Keep
+    -- that projection separate from the record used for the freshness check.
+    local order_book={}
+    for key,value in pairs(book) do order_book[key]=value end
+    local catalog=Catalog.navigation(host,order_book,stamp,reader.earlier_version)
+    if type(catalog)~='table' or not source.adjacent_current(book) then return end
+    local positions={}
+    local identifier=require('weread.lib.reader_context').identifier
+    for position,chapter in ipairs(catalog) do
+        if type(chapter)~='table' then return end
+        local ok,uid=pcall(identifier,chapter.chapterUid or chapter.chapterId,true)
+        if not ok or positions[uid] then return end
+        positions[uid]=position
+    end
+    local origin=positions[hint.origin]
+    if not origin then return end
+    local suggested, distance=nil,math.huge
+    for index,row in ipairs(rows) do
+        local position=positions[row.chapterUid]
+        local steps=position and (position-origin)*hint.direction
+        if steps and steps>0 and steps<distance and row.verified_version==hint.version then
+            suggested,distance=index,steps
+        end
+    end
+    return suggested
 end
 
 local function saved_chapter_anchor(host,book_id,reader)
@@ -3136,13 +3182,15 @@ local function saved_chapter_anchor(host,book_id,reader)
     end}
 end
 
-local function show_saved_chapter_list(self, source, rows)
+local function show_saved_chapter_list(self, source, rows, suggested)
     local reader = source.reader
     local ChapterSearch = require('weread.ui.chapter_search')
+    local ChapterOpen = require('weread.ui.cached_chapter_open')
     local filter_titles = ChapterSearch.title_filter(rows,nil,true)
     local Popup = require('weread.ui.shelf_popup')
     local Cleanup = require('weread.ui.book_cache_cleanup')
     local query, menu, entry_type = '', nil, nil
+    local page_generation = 0
     local unfiltered_position, matches, counts, full_counts
     local earlier=reader and reader.earlier_version
     local subtitle = reader and reader.subtitle or earlier and _('Reading position is saved for this copy.') or ''
@@ -3156,6 +3204,7 @@ local function show_saved_chapter_list(self, source, rows)
     end
     local anchor = source.anchor
     if anchor and not anchor.current() then anchor=nil end
+    local suggested_chapter = suggested and rows[suggested]
     local unavailable_label = _('Unavailable offline')
     -- Keep chapter titles visible when a page displays only one item.
     local shortcut_width = require('device').screen:scaleBySize(24)
@@ -3180,6 +3229,10 @@ local function show_saved_chapter_list(self, source, rows)
                     text = text .. ' · ' .. T(_('Chapter ID %1'), row.chapterUid)
                 end
                 if is_current_chapter(row) then text = _('Current chapter') .. ' · ' .. text end
+                if row==suggested_chapter and not row.unavailable then
+                    local label=reader.adjacent.direction>0 and 'Next saved chapter' or 'Previous saved chapter'
+                    text = _(label) .. ' · ' .. text
+                end
                 return text
             elseif key == 'select_enabled' then
                 return not row.unavailable
@@ -3218,6 +3271,7 @@ local function show_saved_chapter_list(self, source, rows)
         menu.itemnumber=nil
     end
     local initial_items,initial_index=items()
+    initial_index=suggested or initial_index
     local title=_(earlier and 'Read saved chapters · Earlier version' or 'Downloaded chapters')
     local empty=_(earlier and 'No verified chapters are available to read offline.' or 'No downloaded chapters found.')
     menu = self:showList(title, initial_items, empty, {
@@ -3232,9 +3286,13 @@ local function show_saved_chapter_list(self, source, rows)
             local fresh = source.load_book()
             if not current() then return end
             if not fresh then source.missing();return end
-            local page=menu.page
+            local recommend = chapter==suggested_chapter
+            if recommend and not source.adjacent_current(fresh) then source.missing();return end
+            local page,generation=menu.page,page_generation
             local function selection_current()
-                return current() and menu.page==page and active_chapter(entry)==chapter and not menu._shelf_popup
+                return current() and menu.page==page and page_generation==generation
+                    and active_chapter(entry)==chapter and not menu._shelf_popup
+                    and (not recommend or source.adjacent_current(fresh))
             end
             local function unavailable(reason)
                 if not selection_current() then return false end
@@ -3258,7 +3316,7 @@ local function show_saved_chapter_list(self, source, rows)
             end
             self:openChapter(fresh, chapter, nil, {
                 cached_only = true,
-                exact_version = reader and reader.exact_version,
+                exact_version = recommend and reader.adjacent.version or reader and reader.exact_version,
                 background = true,
                 owner = menu,
                 is_current = selection_current,
@@ -3269,6 +3327,14 @@ local function show_saved_chapter_list(self, source, rows)
     })
     if not menu then return end
     self._saved_chapter_menu = menu
+    local on_goto_page=menu.onGotoPage
+    menu.onGotoPage=function(widget,page,...)
+        if widget.page~=page then
+            page_generation=page_generation+1
+            ChapterOpen.cancel(self,widget)
+        end
+        return on_goto_page(widget,page,...)
+    end
     if initial_index then
         menu.itemnumber=initial_index
         menu:onGotoPage(menu:getPageNumber(initial_index))
@@ -3308,8 +3374,7 @@ local function show_saved_chapter_list(self, source, rows)
     local on_close = menu.onCloseWidget
     menu.onCloseWidget = function(widget,...)
         ChapterSearch.cancel(self, widget)
-        local chapter_open=package.loaded['weread.ui.cached_chapter_open']
-        if chapter_open then chapter_open.cancel(self,widget) end
+        ChapterOpen.cancel(self,widget)
         if self._saved_chapter_menu == widget then self._saved_chapter_menu = nil end
         local cleanup = self.book_cache_cleanup_job
         if cleanup and cleanup.owner.saved_chapters == widget then Cleanup.cancel(self) end
@@ -3353,6 +3418,13 @@ function M:showSavedChapters(book_id, detail, reader, on_empty)
         return source.current() and (not reader or not reader.is_load_current or reader.is_load_current())
     end
     if not request_current() then return end
+    if reader and reader.adjacent then
+        local Catalog=require('weread.lib.cached_catalog_snapshot')
+        local stamp=require('weread.ui.cached_chapter_open').stamp
+        source.adjacent_current=function(book)
+            return book and Catalog.current(self,book,reader.adjacent.catalog,stamp) or false
+        end
+    end
     source.anchor=saved_chapter_anchor(self,book_id,reader)
     self:cancelSavedChapterLoad()
     if self._saved_chapter_menu then UIManager:close(self._saved_chapter_menu) end
@@ -3378,17 +3450,24 @@ function M:showSavedChapters(book_id, detail, reader, on_empty)
     local function scan()
         local book=source.load_book()
         if not book then return {missing=true} end
-        if reader and reader.earlier_version then return {rows=earlier_saved_chapter_rows(self,book,book_id,reader,request_current)} end
-        local rows,missing_titles,full_paths,verification=saved_chapter_rows(self,book,book_id,
-            reader and reader.unavailable_chapter,request_current,not reader,reader and reader.exact_version)
-        if #missing_titles>0 then
-            local loaded,titles=pcall(require('weread.lib.chapter_cache_claim').saved_titles,
-                book,full_paths,missing_titles,source.current)
-            if loaded and type(titles)=='table' then
-                for _,row in ipairs(rows) do row.title=titles[row.chapterUid] or row.title end
+        local rows,verification
+        if reader and reader.earlier_version then
+            rows=earlier_saved_chapter_rows(self,book,book_id,reader,request_current)
+        else
+            local missing_titles,full_paths
+            rows,missing_titles,full_paths,verification=saved_chapter_rows(self,book,book_id,
+                reader and reader.unavailable_chapter,request_current,not reader,reader and reader.exact_version,
+                reader and reader.adjacent and reader.adjacent.version)
+            if #missing_titles>0 then
+                local loaded,titles=pcall(require('weread.lib.chapter_cache_claim').saved_titles,
+                    book,full_paths,missing_titles,source.current)
+                if loaded and type(titles)=='table' then
+                    for _,row in ipairs(rows) do row.title=titles[row.chapterUid] or row.title end
+                end
             end
         end
-        return {rows=rows,verification=verification}
+        local suggested=nearest_saved_chapter(self,reader,rows,source)
+        return {rows=rows,verification=verification,suggested=suggested}
     end
     local transfer=require('weread.lib.saved_chapter_transfer')
     local receive,finish=transfer.reader()
@@ -3405,7 +3484,11 @@ function M:showSavedChapters(book_id, detail, reader, on_empty)
         if not result then failed()
         elseif on_empty and (result.missing or #result.rows==0) then on_empty()
         elseif result.missing then source.missing()
-        else show_saved_chapter_list(self,source,result.rows) end
+        else
+            local suggested=result.suggested
+            if suggested and not source.adjacent_current(source.load_book()) then suggested=nil end
+            if request_current() then show_saved_chapter_list(self,source,result.rows,suggested) end
+        end
     end
     local called,started=pcall(worker.start_stream,worker,function(send)
         transfer.write(scan(),send)

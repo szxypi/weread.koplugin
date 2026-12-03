@@ -215,6 +215,7 @@ function M.available(host,book_id,book,current,already_cached,options)
                     previous[#previous+1]={uid=row.uid,title=row.text,checkpoint=reference}
                 else
                     reference.title=row.text
+                    if options.include_verified_versions and not probe_receipts then reference.verified_version=plan_version end
                     chapters[row.uid]=reference
                 end
                 skipped[row.uid]=true
