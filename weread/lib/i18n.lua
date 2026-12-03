@@ -2043,6 +2043,13 @@ local zh = {
     ["[Download] Selected chapters (%1)"] = "【下载】已选 %1 章",
     ["Save selected chapters for later (%1)"] = "保存下载任务（已选 %1 章）",
     ["Save download task"] = "保存下载任务",
+    ["Save all for later"] = "保存全部下载任务",
+    ["Save E-Ink chapters %1–%2 as a download task? Continue it from Unfinished downloads when connected."] =
+        "将墨水屏第 %1–%2 章保存为下载任务？联网后可从“未完成下载”继续。",
+    ["Connect to load the E-Ink download catalog for this book."] = "请先联网加载本书的墨水屏下载目录。",
+    ["The saved E-Ink download catalog changed. Reopen the chapter list."] = "本机墨水屏下载目录已变化。请重新打开章节列表。",
+    ["Another E-Ink download task exists. It was kept in Unfinished downloads."] =
+        "本书已有其他墨水屏下载任务。该任务仍保留在“未完成下载”。",
     ["Checking the download task…\nTap or press a key to cancel."] = "正在核对下载任务…\n点按或按键取消。",
     ["Save %1 selected chapters as a download task? Continue it from Unfinished downloads when connected."] =
         "将选中的 %1 章保存为下载任务？联网后可从“未完成下载”继续。",

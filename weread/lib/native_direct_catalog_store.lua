@@ -198,6 +198,86 @@ local function query(db,sql,...)
     end)
     statement:close();if not ok then error('native_catalog_store/query',0) end;return rows
 end
+
+-- A different index from the compact progress outline: range selection
+-- needs the titles and readability observed in the last complete catalog.
+-- These flags plan local work only. Resume still fetches live entitlements.
+local function download_snapshot(catalog)
+    local outline=compact(catalog)
+    if not outline then return end
+    local rows={}
+    for index,chapter in ipairs(catalog.chapters) do
+        if not title(chapter.title) or type(chapter.downloadable)~='boolean'
+            or chapter.chapterIdx~=nil and not Protocol.integer(chapter.chapterIdx,0,1000000) then return end
+        rows[index]={chapterUid=chapter.chapterUid,title=chapter.title,downloadable=chapter.downloadable,
+            chapterIdx=chapter.chapterIdx,level=chapter.level}
+    end
+    return {book_id=outline.book_id,version=outline.version,reading_digest=outline.digest,chapters=rows}
+end
+
+function M.save_download_catalog(library,settings,codec,scope,catalog,current)
+    if not scope_current(library,settings,scope,current) or type(library.open)~='function' then return end
+    local snapshot=download_snapshot(catalog)
+    if not snapshot then return end
+    local raw=codec:json_encode(snapshot)
+    if type(raw)~='string' or #raw<1 or #raw>M.MAX_BYTES then return end
+    local digest=Crypto.sha256_hex(raw)
+    local opened,db=pcall(library.open,library)
+    if not opened or not db then return end
+    local transaction=false
+    local ok=pcall(function()
+        db:exec('PRAGMA busy_timeout=200')
+        db:exec([[CREATE TABLE IF NOT EXISTS native_direct_download_catalog (
+            book_id TEXT PRIMARY KEY,payload TEXT NOT NULL,payload_sha256 TEXT NOT NULL,serial INTEGER NOT NULL)]])
+        db:exec('BEGIN IMMEDIATE');transaction=true
+        assert(scope_current(library,settings,scope,current))
+        local latest=query(db,'SELECT payload_sha256 FROM native_direct_download_catalog WHERE book_id=?',snapshot.book_id)
+        if not latest[1] or latest[1][1]~=digest then
+            local serial=tonumber(query(db,'SELECT COALESCE(MAX(serial),0) FROM native_direct_download_catalog')[1][1])
+            assert(Protocol.integer(serial,0,9007199254740989))
+            query(db,[[INSERT INTO native_direct_download_catalog(book_id,payload,payload_sha256,serial)
+                VALUES(?,?,?,?) ON CONFLICT(book_id) DO UPDATE SET payload=excluded.payload,
+                payload_sha256=excluded.payload_sha256,serial=excluded.serial]],snapshot.book_id,raw,digest,serial+1)
+            db:exec([[DELETE FROM native_direct_download_catalog WHERE rowid NOT IN
+                (SELECT rowid FROM native_direct_download_catalog ORDER BY serial DESC LIMIT 16)]])
+        end
+        assert(scope_current(library,settings,scope,current))
+        db:exec('COMMIT');transaction=false
+    end)
+    if transaction then pcall(db.exec,db,'ROLLBACK') end
+    pcall(db.close,db)
+    return ok and digest or nil
+end
+
+local function read_download_row(library,settings,scope,id,current,with_payload)
+    if not identifier(id) or not scope_current(library,settings,scope,current) or type(library.openRead)~='function' then return end
+    local opened,db=pcall(library.openRead,library)
+    if not opened or not db then return end
+    local ok,row=pcall(function()
+        local sql=with_payload and [[SELECT payload_sha256,CASE WHEN length(CAST(payload AS BLOB))<=?
+            THEN payload END FROM native_direct_download_catalog WHERE book_id=?]]
+            or 'SELECT payload_sha256 FROM native_direct_download_catalog WHERE book_id=?'
+        local rows=with_payload and query(db,sql,M.MAX_BYTES,id) or query(db,sql,id)
+        return rows[1]
+    end)
+    pcall(db.close,db)
+    if ok and row and hash(row[1]) and scope_current(library,settings,scope,current) then return row end
+end
+
+function M.read_download_catalog(library,settings,codec,scope,id,current)
+    local row=read_download_row(library,settings,scope,id,current,true)
+    if not row or type(row[2])~='string' or Crypto.sha256_hex(row[2])~=row[1] then return end
+    local decoded,value=pcall(codec.json_decode,codec,row[2])
+    if not decoded or type(value)~='table' or value.book_id~=id then return end
+    local snapshot=download_snapshot(value)
+    if snapshot and scope_current(library,settings,scope,current) then return snapshot,row[1] end
+end
+
+function M.download_catalog_current(library,settings,scope,id,digest,current)
+    local row=hash(digest) and read_download_row(library,settings,scope,id,current)
+    return row and row[1]==digest
+end
+
 function M.save(library,settings,codec,scope,catalog,current)
     local snapshot=compact(catalog)
     if not snapshot or not scope_current(library,settings,scope,current) or type(library.open)~='function'

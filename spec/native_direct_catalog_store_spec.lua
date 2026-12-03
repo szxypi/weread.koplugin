@@ -28,6 +28,25 @@ assert(not Store.read(library,settings,codec,scope,entry,live),'missing table re
 assert(not Store.read_weights(library,settings,codec,scope,entry,live),'missing table returned weights')
 assert(Store.save(library,settings,codec,scope,catalog,live),'catalog save failed')
 local first=assert(Store.read(library,settings,codec,scope,entry,live))
+assert(not Store.read_download_catalog(library,settings,codec,scope,'42',live),
+    'the old progress outline supplied download permissions')
+local download_model={book_id='42',version=7,reading_digest=digest,chapters={
+    {chapterUid='11',title='Selectable',downloadable=true,chapterIdx=0},
+    {chapterUid='12',title='Unavailable',downloadable=false,chapterIdx=1},
+}}
+local download_digest=assert(Store.save_download_catalog(library,settings,codec,scope,download_model,live))
+local download,receipt=Store.read_download_catalog(library,settings,codec,scope,'42',live)
+assert(download.chapters[1].title=='Selectable' and download.chapters[1].downloadable
+    and not download.chapters[2].downloadable and receipt==download_digest
+    and Store.download_catalog_current(library,settings,scope,'42',receipt,live))
+local other_scope={vid='456',epoch=1}
+current_scope=other_scope
+assert(not Store.read_download_catalog(library,settings,codec,other_scope,'42',live)
+    and not Store.download_catalog_current(library,settings,scope,'42',receipt,live))
+current_scope=scope
+download_model.version=8
+assert(Store.save_download_catalog(library,settings,codec,scope,download_model,live))
+assert(not Store.download_catalog_current(library,settings,scope,'42',receipt,live),'a replaced download catalog stayed current')
 assert(first.chapters[2].words==200 and math.abs(Store.estimate(first,entry,50)-20)<1e-9)
 local weights=assert(Store.read_weights(library,settings,codec,scope,entry,live))
 assert(weights.before==100 and weights.chapter==200 and weights.total==1000 and weights.chapters==nil)

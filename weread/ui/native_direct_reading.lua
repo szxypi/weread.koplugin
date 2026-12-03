@@ -284,7 +284,7 @@ function M.start(host,book,view,options)
     local resume_plan=type(options)=='table' and options.resume_plan or nil
     local saved_plan=type(options)=='table' and options.saved_plan or nil
     local batch_title=_(repair_images and 'Recover missing images in downloaded chapters' or 'Download E-Ink chapters')
-    if batch and offline then host:showOffline(batch_title);return false end
+    if batch and offline and (repair_images or resume_plan) then host:showOffline(batch_title);return false end
     local scope=host.settings.get_auth_scope and host.settings:get_auth_scope()
     if not scope or not host.settings:auth_scope_matches(scope) then
         if catalog_uid then return false end
@@ -360,6 +360,7 @@ function M.start(host,book,view,options)
     if batch and not repair_images and host.library_db then
         ctx.batch_store=Plan:new(host.library_db,scope)
     end
+    if batch and offline and not ctx.batch_store then host:showOffline(batch_title);return false end
     if resume_plan and (not ctx.batch_store or not ctx.batch_store:verified(resume_plan,id)) then return false end
     M.cancel(host)
     host._native_direct_reading=ctx
@@ -431,7 +432,8 @@ function M.start(host,book,view,options)
     end
     if not offline then select_access(selected.native) end
     local function phase_guard(phase)
-        return (phase=='offline_open' or phase=='saved_matches') and view_current or current
+        return (phase=='offline_open' or phase=='saved_matches' or phase=='offline_download_catalog'
+            or phase=='queue_download') and view_current or current
     end
     local function close_busy()
         if ctx.busy and host.busy_message==ctx.busy then host:closeBusy() end
@@ -589,7 +591,10 @@ function M.start(host,book,view,options)
         close_busy()
         ctx.phase=phase
         local busy
-        host:showBusy(_(phase=='offline_list' and 'Loading saved E-Ink chapters...' or 'Loading E-Ink chapters...'),function()
+        local message=phase=='queue_download' and 'Checking the download task…\nTap or press a key to cancel.'
+            or (phase=='offline_list' or phase=='offline_download_catalog') and 'Loading saved E-Ink chapters...'
+            or 'Loading E-Ink chapters...'
+        host:showBusy(_(message),function()
             if host._native_direct_reading==ctx and ctx.busy==busy then M.cancel(host) end
         end)
         busy=host.busy_message;ctx.busy=busy
@@ -728,8 +733,8 @@ function M.start(host,book,view,options)
         local sections,depths,headings
         if saved_outline then
             sections=saved_outline.sections
-        elseif not offline then sections,depths,headings=chapter_outline(rows) end
-        local saved_labels=offline and require('weread.ui.native_direct_copies').labels(rows)
+        elseif not offline or picker then sections,depths,headings=chapter_outline(rows) end
+        local saved_labels=offline and not picker and require('weread.ui.native_direct_copies').labels(rows)
         local empty_title=_('Untitled chapter')
         local filter_titles=ChapterSearch.title_filter(rows,empty_title,offline)
         local carry=offline and online_filter
@@ -793,7 +798,7 @@ function M.start(host,book,view,options)
                 local depth=chapter_layout and chapter_layout.depth or depths and depths[index]
                 local label=picker and T('%1. %2',index,chapter_title)
                     or ChapterSearch.label(chapter_title,order or row.catalog_order,counts,saved_labels and saved_labels[index])
-                if not offline and not row.downloadable then label=label..'  ·  '.._('Unavailable') end
+                if (not offline or picker) and not row.downloadable then label=label..'  ·  '.._('Unavailable') end
                 if row.pending_offline then label=label..'  ·  '.._('Offline position to review') end
                 if index==current_index then label=current_prefix..label
                 elseif index==neighbor_index then label=neighbor_label..' · '..label
@@ -825,7 +830,7 @@ function M.start(host,book,view,options)
                 if not view_current() then M.cancel(host);return end
                 ChapterSearch.cancel(host,menu)
                 if picker then
-                    if not current() then M.cancel(host);return end
+                    if not view_current() then M.cancel(host);return end
                     ctx.menu=nil;UIManager:close(menu)
                     picker.choose(index);return
                 end
@@ -979,9 +984,35 @@ function M.start(host,book,view,options)
             menu:onGotoPage(menu:getPageNumber(initial_index))
         end
     end
+    local function take_confirmation(dialog,is_current)
+        if ctx.confirm~=dialog then return false end
+        ctx.confirm=nil
+        if (is_current or current)() then return true end
+        M.cancel(host);return false
+    end
+    local function queue_range(range)
+        if not ctx.batch_store or not ctx.download_catalog_digest then
+            fail('Connect to load the E-Ink download catalog for this book.');return
+        end
+        ctx.batch_range=range or {first=1,last=#ctx.catalog.chapters}
+        load_chapters('queue_download')
+    end
+    local function offer_queued_range(range)
+        range=range or {first=1,last=#ctx.catalog.chapters}
+        local dialog
+        dialog=require('ui/widget/confirmbox'):new{
+            text=T(_('Save E-Ink chapters %1–%2 as a download task? Continue it from Unfinished downloads when connected.'),
+                range.first,range.last),
+            ok_text=_('Save download task'),cancel_text=_('Cancel'),
+            ok_callback=function() if take_confirmation(dialog,view_current) then queue_range(range) end end,
+            cancel_callback=function() if take_confirmation(dialog,view_current) then M.cancel(host) end end,
+        }
+        show_confirmation(dialog)
+    end
     local function start_batch(range)
-        if not connected(host) then
+        if ctx.offline or not connected(host) then
             if ctx.on_resume_interrupted then ctx.on_resume_interrupted(ctx.batch_started)
+            elseif not repair_images and not resume_plan then offer_queued_range(range)
             else M.cancel(host);host:showOffline(batch_title) end
             return
         end
@@ -997,12 +1028,6 @@ function M.start(host,book,view,options)
         } end)
         if not ok or not widget then fail();return end
         host.busy_message=widget;ctx.busy=widget;widget:show();launch()
-    end
-    local function take_confirmation(dialog,is_current)
-        if ctx.confirm~=dialog then return false end
-        ctx.confirm=nil
-        if (is_current or current)() then return true end
-        M.cancel(host);return false
     end
     local function confirm_image_repair()
         local dialog
@@ -1076,13 +1101,14 @@ function M.start(host,book,view,options)
                     if count==0 then
                         choose_end(start);host:showInfo(_('No readable E-Ink chapters in this range.'));return
                     end
+                    if ctx.offline or not connected(host) then offer_queued_range({first=first,last=last});return end
                     local confirm
                     confirm=require('ui/widget/confirmbox'):new{
                         text=T(_('Save chapters %1–%2 for offline reading? %3 readable chapters will be saved. %4 unavailable chapters will be skipped.'),
                             first,last,count,last-first+1-count),
                         ok_text=_('Download'),cancel_text=_('Cancel'),
-                        ok_callback=function() if take_confirmation(confirm) then start_batch({first=first,last=last}) end end,
-                        cancel_callback=function() if take_confirmation(confirm) then M.cancel(host) end end,
+                        ok_callback=function() if take_confirmation(confirm,view_current) then start_batch({first=first,last=last}) end end,
+                        cancel_callback=function() if take_confirmation(confirm,view_current) then M.cancel(host) end end,
                     }
                     show_confirmation(confirm)
                 end})
@@ -1091,15 +1117,15 @@ function M.start(host,book,view,options)
         dialog=require('ui/widget/multiconfirmbox'):new{
             text=T(_('Choose how to save %1 readable E-Ink chapters. %2 unavailable chapters will be skipped.'),
                 available,#chapters-available),
-            choice1_text=_('Select range'),choice2_text=_('Download all'),cancel_text=_('Cancel'),
+            choice1_text=_('Select range'),choice2_text=_(ctx.offline and 'Save all for later' or 'Download all'),cancel_text=_('Cancel'),
             choice1_callback=function()
-                if take_confirmation(dialog) then
+                if take_confirmation(dialog,view_current) then
                     show_chapter_menu(chapters,{title=_('Choose the first chapter to download'),
                         subtitle=_('Unavailable chapters in the range will be skipped.'),choose=choose_end})
                 end
             end,
-            choice2_callback=function() if take_confirmation(dialog) then start_batch() end end,
-            cancel_callback=function() if take_confirmation(dialog) then M.cancel(host) end end,
+            choice2_callback=function() if take_confirmation(dialog,view_current) then start_batch() end end,
+            cancel_callback=function() if take_confirmation(dialog,view_current) then M.cancel(host) end end,
         }
         show_confirmation(dialog)
     end
@@ -1239,6 +1265,51 @@ function M.start(host,book,view,options)
         end
         return {rows=rows,saved_outline=saved_outline,standard_copy=standard_copy,recovered_orders=recovered}
     end
+    function ctx.finish_queued_download(result)
+        local range,store=ctx.batch_range,ctx.batch_store
+        local version=require('weread.lib.book_file_identity').version(book.bookVersion)
+        if type(result)~='table' or result.book_id~=id or result.version~=ctx.catalog.version
+            or version>0 and version~=result.version
+            or result.reading_digest~=ctx.catalog.reading_digest or result.chapter_count~=#ctx.catalog.chapters
+            or result.first~=range.first or result.last~=range.last or type(result.downloadable)~='string'
+            or not Catalog.download_catalog_current(library,settings,scope,id,ctx.download_catalog_digest,view_current) then
+            fail('The saved E-Ink download catalog changed. Reopen the chapter list.');return
+        end
+        local previous=store:read(id,view_current)
+        local existing=previous and store:range(previous,result)
+        local message
+        if existing and existing.first==range.first and existing.last==range.last
+            and previous.downloadable==result.downloadable then
+            message='This task is already in Unfinished downloads.'
+        elseif previous then
+            message='Another E-Ink download task exists. It was kept in Unfinished downloads.'
+        elseif store:begin(result,range,nil,view_current) then
+            message='Download task saved. Continue it from Unfinished downloads when connected.'
+        else
+            message='Could not save the download task. Check the saved catalog or unfinished downloads.'
+        end
+        M.cancel(host)
+        host:showInfo(_(message));return
+    end
+    function ctx.saved_download_catalog(phase,task_current)
+        local catalog,digest=Catalog.read_download_catalog(library,settings,host.client,scope,id,task_current)
+        if not catalog then return end
+        local version=require('weread.lib.book_file_identity').version(book.bookVersion)
+        if version>0 and version~=catalog.version then return end
+        if phase=='queue_download' then
+            if digest==ctx.download_catalog_digest then return Plan.einkQueueIdentity(catalog,ctx.batch_range) end
+            return
+        end
+        catalog.download_catalog_digest=digest
+        return catalog
+    end
+    function ctx.persist_download_catalog(result,task_current)
+        if not repair_images and not from_reader and not want_cloud_chapter then
+            local saved,digest=pcall(Catalog.save_download_catalog,library,settings,host.client,
+                scope,result,task_current)
+            if saved then result.download_catalog_digest=digest end
+        end
+    end
     launch=function()
         local phase,saved_entry=ctx.phase,ctx.entry
         local is_current=phase_guard(phase)
@@ -1247,7 +1318,8 @@ function M.start(host,book,view,options)
             return
         end
         -- Viewport and catalog checks use the live reader only in the parent.
-        local task_current=(phase=='offline_open' or phase=='saved_matches') and worker_view_current or worker_current
+        local task_current=(phase=='offline_open' or phase=='saved_matches' or phase=='offline_download_catalog'
+            or phase=='queue_download') and worker_view_current or worker_current
         ctx.generation=(ctx.generation or 0)+1
         local generation=ctx.generation
         local ok,started=pcall(host._native_direct_worker.start,host._native_direct_worker,function(progress)
@@ -1271,7 +1343,9 @@ function M.start(host,book,view,options)
                 end
                 return result
             end
-            if phase=='offline_list' then
+            if phase=='offline_download_catalog' or phase=='queue_download' then
+                return ctx.saved_download_catalog(phase,task_current)
+            elseif phase=='offline_list' then
                 return list_saved_chapters(task_current)
             elseif phase=='offline_open' then
                 local lookup,order
@@ -1319,6 +1393,7 @@ function M.start(host,book,view,options)
                 if result and host.library_db then
                     pcall(Catalog.save,host.library_db,host.settings,host.client,
                         scope,result,task_current)
+                    ctx.persist_download_catalog(result,task_current)
                 end
                 if result and not ctx.catalog and ctx.batch_store then
                     result.batch_record=ctx.batch_store:read(id,task_current)
@@ -1340,6 +1415,7 @@ function M.start(host,book,view,options)
                 if not try_saved_choice(expired_notice) then M.cancel(host) end
                 return
             end
+            if phase=='queue_download' then return ctx.finish_queued_download(result) end
             if phase=='batch' and type(result)=='table' and ctx.batch_store and ctx.batch_store:verified(result.batch_record,id) then
                 ctx.batch_record=result.batch_record
             end
@@ -1437,15 +1513,22 @@ function M.start(host,book,view,options)
                 show_chapter_menu(rows,nil,result.saved_outline,nil,
                     (standard_copy=='epub' or standard_copy=='paused' or standard_copy=='retained') and standard_copy or nil);return
             end
-            if phase=='catalog' then
+            if phase=='catalog' or phase=='offline_download_catalog' then
                 local checked=type(result)=='table' and project({book_id=result.book_id,version=result.version,
                     reading_digest=result.reading_digest,reading_chapters=result.chapters},id)
-                if not checked then catalog_unavailable();return end
+                if not checked then
+                    if phase=='offline_download_catalog' then fail('Connect to load the E-Ink download catalog for this book.')
+                    else catalog_unavailable() end
+                    return
+                end
                 local previous=ctx.catalog
                 ctx.catalog=checked
+                ctx.download_catalog_digest=result.download_catalog_digest
                 if ctx.batch then
                     close_busy()
-                    if previous then
+                    if phase=='offline_download_catalog' then
+                        show_batch_options(checked.chapters)
+                    elseif previous then
                         if checked.version~=previous.version or checked.reading_digest~=previous.reading_digest
                             or #checked.chapters~=#previous.chapters then
                             fail('The chapter list changed. Please open it again.');return
@@ -1564,7 +1647,7 @@ function M.start(host,book,view,options)
         end or nil)
         if not ok or not started then fail() end
     end
-    load_chapters(offline and 'offline_list' or 'catalog')
+    load_chapters(offline and (batch and 'offline_download_catalog' or 'offline_list') or 'catalog')
     return reader_fallback or saved_fallback or host._native_direct_reading==ctx
 end
 return M

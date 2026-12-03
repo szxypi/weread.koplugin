@@ -233,6 +233,18 @@ function M.selectionQueueIdentity(id,version,selected,complete)
     return identity
 end
 
+function M.einkQueueIdentity(catalog,range)
+    local count=#catalog.chapters
+    local first,last=1,count
+    if range then first,last=range.first,range.last end
+    if not Protocol.integer(first,1,count) or not Protocol.integer(last,first,count) then return end
+    local flags=downloadable_flags(catalog.chapters,first,last)
+    if flags then
+        return {book_id=catalog.book_id,version=catalog.version,reading_digest=catalog.reading_digest,
+            chapter_count=count,first=first,last=last,downloadable=flags}
+    end
+end
+
 function M:selectChapters(id,version,chapters,reference,guard)
     if self.kind~='selected' or type(reference)~='table' then return end
     local record=reference.book_id==id and self:read(id,guard,reference.slot)
@@ -256,13 +268,20 @@ function M:begin(catalog,range,expected,guard,slot)
         or range~=nil and type(range)~='table'
         or slot~=nil and slot~=self:catalogSlot(catalog)
         or expected~=nil and (not self:verified(expected,id) or expected.slot~=slot) then return end
-    if catalog.chapter_count~=nil and (self.kind~='selected' or not slot or not hex(catalog.catalog_digest,64)) then return end
+    if catalog.chapter_count~=nil then
+        if self.kind=='eink' then
+            if not range or range.first~=catalog.first or range.last~=catalog.last
+                or type(catalog.downloadable)~='string' then return end
+        elseif self.kind~='selected' or not slot or not hex(catalog.catalog_digest,64) then return end
+    end
     local count=catalog.chapter_count or #catalog.chapters
     local first,last=1,count
     if range then first,last=range.first,range.last end
     local record={schema=1,account=self.account,book_id=id,version=catalog.version,digest=catalog.reading_digest,
         count=count,first=first,last=last,revision=revision(),slot=slot}
-    if self.kind=='eink' then record.downloadable=downloadable_flags(catalog.chapters,first,last) end
+    if self.kind=='eink' then
+        record.downloadable=catalog.chapter_count and catalog.downloadable or downloadable_flags(catalog.chapters,first,last)
+    end
     if self.kind=='selected' then
         record.selection=catalog.selection
         record.catalog_digest=catalog.catalog_digest

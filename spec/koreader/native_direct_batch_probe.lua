@@ -22,6 +22,10 @@ local function pump(predicate)
         UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01)
     end
 end
+if input.mode:match('^queue_') then
+    dofile(arg[1]..'/spec/koreader/native_direct_queue_case.lua')(home,scope,settings,pump,input)
+    print('WEREAD_DIRECT_BATCH='..json.encode{ok=true,mode=input.mode});return
+end
 if input.mode=='offline_task_range' or input.mode=='offline_task_finish' then
     assert(dofile(assert(arg[1])..'/spec/koreader/offline_network_guard.lua')())
     dofile(arg[1]..'/spec/koreader/native_direct_task_range_case.lua')(

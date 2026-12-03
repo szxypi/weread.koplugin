@@ -211,21 +211,74 @@ def run_repair_cases(runtime, server, candidate, width, height, dpi, payload):
         print(f'PASS: batch recovered images and skipped complete copies without chapter records at {width}x{height}', flush=True)
 
 
-def run(runtime, publication_only=False, repair_only=False):
-    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+class QueueHandler(Handler):
+    def chapter_rows(self):
+        return [
+            dict(chapterUid=uid, title=f'Chapter {uid}', wordCount=250, chapterIdx=uid-36,
+                 price=1 if uid == 39 or uid == 38 and self.server.queue_changed else 0)
+            for uid in (37, 38, 39)
+        ]
+
+    def dispatch(self):
+        self.server.requests += 1
+        super().dispatch()
+
+
+def run_queue_cases(runtime, server, candidate, width, height, dpi, payload):
+    command = [str(runtime/'luajit'), str(REPO/'spec/koreader/native_direct_batch_probe.lua'), str(REPO)]
+    for cases in (('queue_seed', 'queue_cached', 'queue_reopen', 'queue_stale', 'queue_resume'),
+                  ('queue_drop', 'queue_reopen'), ('queue_empty',)):
+        with tempfile.TemporaryDirectory(prefix='weread-eink-queue-', dir='/dev/shm') as directory:
+            root = Path(directory)
+            for name in ('plugins', 'xdg'):
+                (root/name).mkdir(mode=0o700)
+            extract_candidate(candidate, root/'plugins')
+            env = dict(os.environ, KO_HOME=str(root), XDG_RUNTIME_DIR=str(root/'xdg'), LD_LIBRARY_PATH=str(runtime/'libs'),
+                       SDL_VIDEODRIVER='dummy', EMULATE_READER='1', EMULATE_BW_SCREEN='1', EMULATE_BB_TYPE='BB8',
+                       EMULATE_READER_W=str(width), EMULATE_READER_H=str(height), EMULATE_READER_DPI=str(dpi),
+                       WEREAD_SYNTHETIC='1')
+            server.valid, server.leaked = True, False
+            server.locked = server.hold = server.resume = server.expired = server.interrupt_download = False
+            server.image_requests = server.tar_requests = server.requests = 0
+            server.chapters = []
+            for mode in cases:
+                before = server.requests
+                server.queue_changed = mode == 'queue_stale'
+                result = subprocess.run(command, input=json.dumps(dict(payload, mode=mode)), text=True,
+                                        env=env, cwd=runtime, capture_output=True, timeout=120)
+                marker = 'WEREAD_DIRECT_BATCH='
+                frames = [line for line in result.stdout.splitlines() if line.startswith(marker)]
+                if result.returncode or len(frames) != 1:
+                    raise AssertionError(result.stdout[-3500:] + result.stderr[-4500:])
+                assert json.loads(frames[0][len(marker):]) == dict(ok=True, mode=mode)
+                if mode in ('queue_empty', 'queue_cached', 'queue_reopen'):
+                    assert server.requests == before
+                if mode in ('queue_drop', 'queue_seed', 'queue_stale'):
+                    assert server.requests - before == 2
+                assert server.chapters == (['37', '38'] if mode == 'queue_resume' else [])
+                assert server.valid and not server.leaked
+        print(f'PASS: native download queue {cases[0]} through {cases[-1]} at {width}x{height}', flush=True)
+
+
+def run(runtime, publication_only=False, repair_only=False, queue_only=False, existing_candidate=None):
+    server = ThreadingHTTPServer(('127.0.0.1', 0), QueueHandler if queue_only else Handler)
     server.catalog_faults = []
     server.images_unavailable = False
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
         with tempfile.TemporaryDirectory(prefix='weread-native-batch-package-', dir='/dev/shm') as package:
-            candidate = Path(package)/'candidate.zip'
-            subprocess.run(['bash', str(REPO/'scripts/package_release.sh'), str(candidate)], cwd=REPO,
-                           check=True, capture_output=True)
+            candidate = existing_candidate or Path(package)/'candidate.zip'
+            if not existing_candidate:
+                subprocess.run(['bash', str(REPO/'scripts/package_release.sh'), str(candidate)], cwd=REPO,
+                               check=True, capture_output=True)
             payload = dict(credentials=dict(vid='12345678', accessToken='synthetic-access',
                 refreshToken='synthetic-refresh', deviceId='eink334691225'+'0'*19),
                 mock_endpoint='http://127.0.0.1:'+str(server.server_port))
             for width, height, dpi in ((600, 800, 167), (1264, 1680, 300)):
+                if queue_only:
+                    run_queue_cases(runtime, server, candidate, width, height, dpi, payload)
+                    continue
                 if repair_only:
                     run_repair_cases(runtime, server, candidate, width, height, dpi, payload)
                     continue
@@ -444,7 +497,7 @@ def run(runtime, publication_only=False, repair_only=False):
                     assert len(frames) == 1 and json.loads(frames[0][len(marker):]) == dict(
                         ok=True, mode='offline_partial', network_blocked=True)
                 run_repair_cases(runtime, server, candidate, width, height, dpi, payload)
-        if not publication_only and not repair_only:
+        if not publication_only and not repair_only and not queue_only:
             print('PASS: packaged E-Ink batch download, image recovery, cancellation, retry and offline reopen at both sizes')
     finally:
         server.shutdown()
@@ -458,5 +511,8 @@ if __name__ == '__main__':
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--publication-only', action='store_true', help='Exercise storage failure and whole-process loss')
     modes.add_argument('--repair-only', action='store_true', help='Exercise recovery of missing chapter images')
+    modes.add_argument('--queue-only', action='store_true', help='Exercise offline native range queueing and explicit resume')
+    parser.add_argument('--candidate', type=Path, help='Use the given packaged plugin instead of building from source')
     args = parser.parse_args()
-    run(args.koreader.resolve(), args.publication_only, args.repair_only)
+    run(args.koreader.resolve(), args.publication_only, args.repair_only, args.queue_only,
+        args.candidate and args.candidate.resolve())
