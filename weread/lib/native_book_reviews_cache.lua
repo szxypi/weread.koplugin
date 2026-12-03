@@ -103,7 +103,7 @@ local function list_table(db, codec, table_name, gateway, books)
                 local valid,snapshot=pcall(function() return M.validate(codec,codec:json_decode(row[2]),id,mode) end)
                 if valid and #snapshot.items>0 then
                     local book=books[id] or {book_id=id,saved_at=0}
-                    if gateway then book.skill=true end
+                    if gateway then book.skill=true else book.native=true end
                     book.saved_at=math.max(book.saved_at,snapshot.saved_at)
                     books[id]=book
                 end

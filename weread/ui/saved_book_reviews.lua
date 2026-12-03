@@ -16,9 +16,12 @@ local review_views={
 }
 
 local function close_reviews(host,owner)
+    local selected=owner.selected
+    owner.selected=nil
+    if not selected then return end
     for _,view in ipairs(review_views) do
         local child=host[view[1]]
-        if child and child.saved_current==owner.current then package.loaded[view[2]].cancel(host) end
+        if child and child.saved_current==selected then package.loaded[view[2]].cancel(host) end
     end
 end
 
@@ -55,8 +58,43 @@ local function make_rows(owner,value)
     return rows
 end
 
+local function choose_source(host,owner,item)
+    local menu,entry,index,visit=owner.menu,item.book,item.saved_review_index,owner.visit
+    local function visible()
+        return owner.current() and owner.visit==visit and menu.item_table[index]==item
+            and menu:getPageNumber(index)==menu.page
+    end
+    if not index or menu._shelf_popup or not visible() then return end
+    close_reviews(host,owner)
+    local function open(skill)
+        if not visible() then return end
+        owner.selected=visible
+        local reviews=require(skill and 'weread.ui.gateway_book_reviews' or 'weread.ui.native_book_reviews')
+        reviews.open(host,{book_id=entry.book_id,title=item.text},nil,visible)
+    end
+    if not (entry.skill and entry.native) then return open(entry.skill) end
+
+    local dialog
+    local function select(skill)
+        if not visible() or not Popup.current(menu,dialog) then return end
+        Popup.close(menu)
+        return open(skill)
+    end
+    dialog=require('ui/widget/buttondialog'):new{
+        title=_('Saved review sources'),
+        buttons={
+            {{text=_('E-Ink reviews'),callback=function() select(false) end}},
+            {{text=_('WeRead Skill reviews'),callback=function() select(true) end}},
+            {{text=_('Cancel'),callback=function()
+                if Popup.current(menu,dialog) then Popup.close(menu) end
+            end}},
+        },
+    }
+    return Popup.show(menu,dialog)
+end
+
 local function search(host,owner)
-    if not owner.current() or not owner.books or #owner.books==0 then return end
+    if not owner.current() or owner.menu._shelf_popup or not owner.books or #owner.books==0 then return end
     local dialog
     local function submit(value)
         if not owner.current() or not Popup.current(owner.menu,dialog) then return end
@@ -74,6 +112,8 @@ local function search(host,owner)
         local position=query=='' and owner.unfiltered or nil
         if position then owner.unfiltered=nil end
         Popup.close(menu)
+        close_reviews(host,owner)
+        owner.visit=owner.visit+1
         owner.query=query
         menu.itemnumber=position and position.focus
         menu:switchItemTable(nil,rows,position and (position.focus or position.first),nil,query)
@@ -96,28 +136,28 @@ function M.show(host)
     end
     host:closeWeReadUI()
     if host._weread_suspended or not host.settings:auth_scope_matches(scope) then return false end
-    local owner={query='',fold=Search.cached_fold()}
+    local owner={query='',fold=Search.cached_fold(),visit=0}
     local source_current=PageScope.capture(host,host.shelf_view,nil,{allow_shelf_snapshot_change=true})
     owner.current=function()
         return host._saved_reviews==owner and not owner.menu._shelf_closed
             and not host._weread_suspended and source_current()
     end
     local menu=host:showList(_('Saved book reviews'),{{text=_('Loading saved book reviews...'),select_enabled=false}},nil,{
-        left_icon='appbar.search',subtitle='',on_choice=function(item)
-            local index=item.saved_review_index
-            if not owner.current() or owner.menu._shelf_popup or not index or owner.menu.item_table[index]~=item
-                or owner.menu:getPageNumber(index)~=owner.menu.page then return end
-            close_reviews(host,owner)
-            local entry=item.book
-            local book={book_id=entry.book_id,title=item.text}
-            local reviews=require(entry.skill and 'weread.ui.gateway_book_reviews' or 'weread.ui.native_book_reviews')
-            reviews.open(host,book,nil,owner.current)
-        end,
+        left_icon='appbar.search',subtitle='',on_choice=function(item) return choose_source(host,owner,item) end,
     })
     if not menu then return false end
     owner.menu=menu
     host._saved_reviews=owner
     menu.onLeftButtonTap=function() return search(host,owner) end
+    local goto_page=menu.onGotoPage
+    menu.onGotoPage=function(widget,page,...)
+        if widget.page~=page then
+            owner.visit=owner.visit+1
+            close_reviews(host,owner)
+            Popup.close(widget)
+        end
+        return goto_page(widget,page,...)
+    end
     local on_close=menu.onCloseWidget
     menu.onCloseWidget=function(widget,...)
         dispose(host,owner)

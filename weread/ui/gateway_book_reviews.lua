@@ -167,7 +167,7 @@ function M.open(host, book, selected, saved_current)
         local function failed(try_native, message)
             if not live() then return end
             stop(host, owner)
-            if try_native and not owner.view and owner.account and NativeData.list_book_id(id) then
+            if try_native and not saved_current and not owner.view and owner.account and NativeData.list_book_id(id) then
                 M.cancel(host)
                 require('weread.ui.native_book_reviews').open(host, book, nil, saved_current)
                 return
@@ -211,14 +211,14 @@ function M.open(host, book, selected, saved_current)
                     return {}
                 end
                 local page = Cache:new(host.library_db,host.client,owner.account,mode):read(id)
-                if mode=='latest' and NativeData.list_book_id(id) and (not page or #page.items==0) then
+                if not saved_current and mode=='latest' and NativeData.list_book_id(id) and (not page or #page.items==0) then
                     local native = Cache:new(host.library_db,host.client,owner.account):read(id)
                     if native then return {page=native,native=true} end
                 end
                 if (not page or saved_current and #page.items==0) and not old_view and mode=='recommended' then
                     page = Cache:new(host.library_db,host.client,owner.account,'latest'):read(id)
-                    if saved_current and page and #page.items==0 then page=nil end
                 end
+                if saved_current and page and #page.items==0 then page=nil end
                 return page and {page=page} or {}
             end,function(value)
                 if not live() then return end
