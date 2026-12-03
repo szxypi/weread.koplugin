@@ -160,6 +160,12 @@ function M:getMainMenuItems()
             end),
         },
         {
+            text = _("Exported notes"),
+            callback = self:safeCallback(_("Exported notes"), function()
+                require('weread.ui.exported_notes').show(self)
+            end),
+        },
+        {
             text = _("Saved book reviews"),
             callback = self:safeCallback(_("Saved book reviews"), function()
                 require('weread.ui.saved_book_reviews').show(self)
