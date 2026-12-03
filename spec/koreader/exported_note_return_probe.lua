@@ -6,7 +6,10 @@ local function run()
     package.path=home..'/plugins/weread.koplugin/?.lua;'..package.path
     G_defaults=require('luadefaults'):open()
     G_reader_settings=require('luasettings'):open(home..'/settings.reader.lua')
-    if arg[1]=='managed' then
+    if os.getenv('WEREAD_NOTE_HASH_METADATA')=='1' then
+        G_reader_settings:saveSetting('document_metadata_folder','hash')
+    end
+    if arg[1]=='managed' or arg[1]=='managed_reopen' then
         G_defaults:saveSetting('DCREREADER_VIEW_MODE','scroll')
         G_reader_settings:saveSetting('copt_view_mode',1)
     end
@@ -19,6 +22,7 @@ local function run()
     local Reader=require('apps/reader/readerui')
     local lfs=require('libs/libkoreader-lfs')
     local socket=require('socket')
+    local json=require('json')
     local tr=require('weread.lib.plugin_util').tr
     local function offline() return false end
     Common.isNetworkOnline,Common.isNetworkConnected=offline,offline
@@ -98,13 +102,31 @@ local function run()
     local marker=home..'/export-path'
     local return_name='Return to original reading page'
     if arg[1]=='reopen' then
-        local FM=require('apps/filemanager/filemanager')
-        FM:showFiles(home)
-        local plugin=assert(FM.instance.weread)
-        local reader=open_from_inventory(plugin,read(marker))
-        assert(not action(reader.weread,return_name),'a file-manager open inherited a return action')
+        local receipt=json.decode(read(marker))
+        local other=receipt.path:gsub('%-%d+%.txt$','-9999.txt')
+        assert(other~=receipt.path)
+        write(other,read(receipt.path))
+        Reader:showReader(other)
+        local reader=reader_at(other)
+        assert(not action(reader.weread,return_name),'an unrelated export inherited the return action')
         reader:onClose()
-        print('PASS: no return receipt persisted into a fresh file-manager session')
+        Reader:showReader(receipt.path)
+        reader=reader_at(receipt.path)
+        assert(action(reader.weread,return_name),'restarting lost the export’s original reading page')()
+        reader=reader_at(source)
+        assert(reader:getCurrentPage()==receipt.page and reader.rolling.xpointer==receipt.pointer
+            and reader.bookmark:isPageBookmarked(),'restart returned to the wrong original page or lost its bookmark')
+        reader:onClose()
+        local metadata=assert(lfs.attributes(receipt.path))
+        assert(os.rename(receipt.path,receipt.path..'.original'))
+        write(receipt.path,read(receipt.path..'.original'))
+        assert(lfs.touch(receipt.path,metadata.access,metadata.modification))
+        Reader:showReader(receipt.path)
+        reader=reader_at(receipt.path)
+        assert(not action(reader.weread,return_name),'a replacement export inherited the original return action')
+        reader:onClose()
+        assert(os.remove(receipt.path) and os.rename(receipt.path..'.original',receipt.path))
+        print('PASS: a new process returned from the exact note export to its original page and bookmark; unrelated and replaced exports were refused')
     elseif arg[1]=='managed' then
         local settings=require('weread.lib.settings'):new()
         settings:set('account',{user_vid='900015',name='Synthetic',login_method='qr'})
@@ -136,13 +158,26 @@ local function run()
             and reader.rolling.xpointer==pointer,'export return lost the managed chapter scroll offset')
         assert(require('weread.lib.local_export').in_local_resume(reader.weread))
         noted=open_from_inventory(reader.weread,export_path)
+        write(home..'/managed-return',json.encode{path=path,export_path=export_path,pos=expected,pointer=pointer})
+        noted:onClose()
+        print('PASS: managed EPUB restored exact scroll geometry')
+    elseif arg[1]=='managed_reopen' then
+        local saved=json.decode(read(home..'/managed-return'))
+        Reader:showReader(saved.export_path)
+        local noted=reader_at(saved.export_path)
+        local back=assert(action(noted.weread,return_name),'the managed reading position did not survive restart')
+        back()
+        local reader=reader_at(saved.path)
+        assert(reader.view.view_mode=='scroll' and reader.document:getCurrentPos()==saved.pos
+            and reader.rolling.xpointer==saved.pointer,'restarting lost the managed chapter scroll position')
+        noted=open_from_inventory(reader.weread,saved.export_path)
         back=assert(action(noted.weread,return_name))
         noted.weread.settings:set('auth_epoch',1);noted.weread.settings:flush()
         assert(not action(noted.weread,return_name),'a stale account kept a return menu entry')
         back()
         assert(Reader.instance==noted,'a stale account could still return')
         noted:onClose()
-        print('PASS: managed EPUB restored exact scroll geometry and rejected an obsolete account scope')
+        print('PASS: restarted managed EPUB restored exact scroll geometry and rejected an obsolete account scope')
     else
         local content
         if not supplied then
@@ -174,7 +209,7 @@ local function run()
 
         if supplied then
             reader:onClose()
-            write(marker,path)
+            write(marker,json.encode{path=path,page=saved_page,pointer=pointer})
             assert(not lfs.attributes(home..'/unexpected-request'),'the supplied EPUB return flow used the network')
             print('PASS: supplied EPUB reopened at its original page and text anchor with bookmark and no requests')
             return
@@ -204,7 +239,11 @@ local function run()
         unavailable(back)
         assert(os.remove(source) and os.rename(source..'.backup',source))
         export_reader:onClose()
-        write(marker,path)
+        Reader:showReader(source)
+        reader=reader_at(source)
+        assert(reader:getCurrentPage()==saved_page and reader.rolling.xpointer==pointer)
+        open_from_inventory(reader.weread,path):onClose()
+        write(marker,json.encode{path=path,page=saved_page,pointer=pointer})
         print('PASS: export completion returned exactly; replaced files and stale actions were refused, with zero network requests')
     end
     assert(not lfs.attributes(home..'/unexpected-request'),'the export return flow used the network')

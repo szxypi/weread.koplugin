@@ -227,6 +227,9 @@ function M:getMainMenuItems()
             end),
         }}
         local export_return=package.loaded['weread.ui.exported_note_return']
+        if not export_return and require('weread.lib.local_export').kind(self.settings,self.ui.document.file)=='notes' then
+            export_return=require('weread.ui.exported_note_return')
+        end
         local receipt=export_return and export_return.available(self)
         if receipt then
             local label=_('Return to original reading page')

@@ -31,12 +31,13 @@ function M.kind(settings,path)
     if kind=='notes' or kind=='articles' then return kind end
 end
 
-function M.open(host,path,after_open)
+function M.open(host,path,after_open,options)
     -- ReaderUI closes the outgoing document synchronously in switchDocument.
     host._local_export_departing_document=host.ui and host.ui.document
-    local ok,err=pcall(host.openFile,host,path,after_open)
+    local ok,result=pcall(host.openFile,host,path,after_open,nil,nil,options)
     host._local_export_departing_document=nil
-    if not ok then error(err,0) end
+    if not ok then error(result,0) end
+    return result
 end
 
 function M.in_local_resume(host)
@@ -54,14 +55,14 @@ function M.claim_resume(host)
     return true
 end
 
-function M.open_resume(host,path,after_open)
+function M.open_resume(host,path,after_open,options)
     -- ReaderReady runs before this callback. Bind the local session to this
     -- exact ReaderUI opener so a later ordinary open of the same file is unaffected.
     local function landed(reader)
         if M.in_local_resume(reader and reader.weread) then return after_open(reader) end
     end
     resume_openers[landed]=path
-    return M.open(host,path,landed)
+    return M.open(host,path,landed,options)
 end
 
 return M

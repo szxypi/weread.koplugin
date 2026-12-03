@@ -18,6 +18,7 @@ def main():
     parser.add_argument('--dpi', type=int, default=167)
     parser.add_argument('--return-to-origin', action='store_true', help='verify offline return from a note export')
     parser.add_argument('--source-epub', type=Path, help='test a private copy of this EPUB')
+    parser.add_argument('--hash-metadata', action='store_true', help='exercise KOReader’s hash-based document settings')
     args = parser.parse_args()
     if args.source_epub and not args.return_to_origin:
         parser.error('--source-epub requires --return-to-origin')
@@ -37,7 +38,9 @@ def main():
                    EMULATE_BW_SCREEN='1', EMULATE_BB_TYPE='BB8', EMULATE_READER_W=str(args.width),
                    EMULATE_READER_H=str(args.height), EMULATE_READER_DPI=str(args.dpi),
                    SDL_VIDEODRIVER='dummy', LD_LIBRARY_PATH=str(runtime / 'libs'))
-        stages = ('export', 'managed', 'reopen') if args.return_to_origin else ('export', 'reopen')
+        if args.hash_metadata:
+            env['WEREAD_NOTE_HASH_METADATA'] = '1'
+        stages = ('export', 'reopen', 'managed', 'managed_reopen') if args.return_to_origin else ('export', 'reopen')
         for stage in stages:
             code, out, repaint = run_child([str(runtime / 'luajit'), str(probe), stage], env, b'', runtime)
             passes = [line for line in out.decode(errors='replace').splitlines() if line.startswith('PASS:')]
