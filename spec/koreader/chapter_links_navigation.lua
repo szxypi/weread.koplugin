@@ -81,6 +81,8 @@ local previous_target_path,previous_target_bytes
 local native_path,native_bytes,native_reference
 local native_origin
 local pure_source,pure_target,pure_collision,pure_origin,pure_other
+local pure_index,pure_index_bytes,pure_archive,pure_recovery,pure_recovery_bytes,pure_failure
+local wrong_catalog_index,wrong_version_index
 local partial_path,full_path,partial_position,partial_bytes
 local previous_cached_file,linked_position,restore_book_lookup
 local link_test_pending={book_id=book.bookId,chapter_uid='4',chapter_idx=4,chapter_offset=27,percent=60}
@@ -168,16 +170,19 @@ local function save_native_link_target(host,index,version,html)
     return assert(require('weread.lib.native_direct_cache').publish(host.settings,host.settings:get_auth_scope().vid,
         native_book,chapter,prepared,live)).path
 end
-local function save_native_manifest_copy(host,uid,file,html,generation)
+local function save_native_manifest_copy(host,uid,file,html,generation,version,account)
     local digest=require('weread.lib.crypto').sha256_hex
     local catalog=digest(generation or 'native-only links')
     local native_book={book_id='900003',title='纯墨水屏跨章链接',author='Fixture'}
     local chapter={chapterUid=uid,title='墨水屏单章 '..uid}
-    local prepared={book_id=native_book.book_id,chapter_uid=uid,book_version=5,catalog_sha256=catalog,
+    local prepared={book_id=native_book.book_id,chapter_uid=uid,book_version=version or 5,catalog_sha256=catalog,
         reading_catalog_sha256=catalog,source_sha256=digest(html),source_channel='eink',source_files={file},
         coordinate_source_authoritative=false,missing_images=0,xhtml=html,css='',assets={}}
-    return assert(require('weread.lib.native_direct_cache').publish(host.settings,host.settings:get_auth_scope().vid,
+    return assert(require('weread.lib.native_direct_cache').publish(host.settings,account or host.settings:get_auth_scope().vid,
         native_book,chapter,prepared,live)).path
+end
+local function native_sidecar(file,name)
+    return assert(file:match('^(.*)/'))..'/'..name
 end
 local function save_link_checkpoint(host,html)
     local Plan=require('weread.lib.native_direct_batch_plan')
@@ -847,7 +852,13 @@ end,function()
     pure_target=save_native_manifest_copy(host,'2','vol/notes/脚注 100%.xhtml',
         string.rep('<p>原文。</p>',100)..'<p id="exact">独立墨水屏目标</p>')
     pure_collision=save_native_manifest_copy(host,'3','vol/notes/脚注 100%.xhtml','<p id="exact">路径冲突</p>')
-    save_native_manifest_copy(host,'4','vol/notes/脚注 100%.xhtml','<p id="exact">其他目录版本</p>','old catalog')
+    local old_catalog=save_native_manifest_copy(host,'4','vol/notes/脚注 100%.xhtml',
+        '<p id="exact">其他目录版本</p>','old catalog')
+    local old_book=save_native_manifest_copy(host,'6','vol/notes/脚注 100%.xhtml',
+        '<p id="exact">其他书籍版本</p>',nil,4)
+    save_native_manifest_copy(host,'7','vol/notes/脚注 100%.xhtml','<p id="exact">其他账号副本</p>',nil,nil,'900009')
+    wrong_catalog_index,wrong_version_index=native_sidecar(old_catalog,'entry.txt'),native_sidecar(old_book,'entry.txt')
+    assert(os.remove(wrong_catalog_index) and os.remove(wrong_version_index))
     assert(not require('weread.lib.read_access').load_cached_book(host.settings,'900003'))
     host:openFile(pure_source)
 end,function()
@@ -864,12 +875,55 @@ end,function()
     assert(reader.document.file==pure_source and reader.rolling.xpointer==pure_origin,'ambiguous path opened a chapter')
     receipts.native_manifest_does_not_guess_between_chapters=true
     assert(os.remove(pure_collision))
+    local fs=require('libs/libkoreader-lfs')
+    assert(not fs.symlinkattributes(wrong_catalog_index) and not fs.symlinkattributes(wrong_version_index),
+        'link repaired an index from another catalog or edition')
+    pure_index=native_sidecar(pure_target,'entry.txt')
+    pure_recovery=native_sidecar(pure_target,'entry-recovery.txt')
+    pure_index_bytes,pure_recovery_bytes,pure_archive=bytes(pure_index),bytes(pure_recovery),bytes(pure_target)
+    assert(os.remove(pure_index))
+    restore(pure_recovery,pure_recovery_bytes..'invalid')
+    service_available=false
     while UIManager:getTopmostVisibleWidget() and UIManager:getTopmostVisibleWidget()~=reader do UIManager:close(UIManager:getTopmostVisibleWidget()) end
     tap(1)
 end,function()
+    if not current() or reader.weread._chapter_link_job then return false end
+    local fs=require('libs/libkoreader-lfs')
+    assert(reader.document.file==pure_source and reader.rolling.xpointer==pure_origin
+        and not fs.symlinkattributes(pure_index),'damaged recovery record opened or indexed a chapter')
+    assert(bytes(pure_recovery)==pure_recovery_bytes..'invalid')
+    restore(pure_recovery,pure_recovery_bytes)
+    local corrupt=pure_archive:sub(1,-2)..string.char((pure_archive:byte(-1)+1)%256)
+    restore(pure_target,corrupt)
+    while UIManager:getTopmostVisibleWidget() and UIManager:getTopmostVisibleWidget()~=reader do UIManager:close(UIManager:getTopmostVisibleWidget()) end
+    tap(1)
+end,function()
+    if not current() or reader.weread._chapter_link_job then return false end
+    local fs=require('libs/libkoreader-lfs')
+    assert(reader.document.file==pure_source and reader.rolling.xpointer==pure_origin
+        and not fs.symlinkattributes(pure_index),'archive with changed bytes opened or indexed a chapter')
+    restore(pure_target,pure_archive)
+    local host=reader.weread
+    local notify=host.showTransientInfo
+    function host:showTransientInfo(message,...)
+        pure_failure=message
+        return notify(self,message,...)
+    end
+    while UIManager:getTopmostVisibleWidget() and UIManager:getTopmostVisibleWidget()~=reader do UIManager:close(UIManager:getTopmostVisibleWidget()) end
+    tap(1)
+end,function()
+    assert(not pure_failure and (not current() or not reader.weread._chapter_link_fallback),
+        'valid offline native target was unavailable with its index missing')
     if not arrived(pure_target) then return false end
     assert(reader.rolling.xpointer=='#_doc_fragment_0_ exact' and reader:getCurrentPage()>1
         and not reader.weread.progress_sync.verified and not reader.weread._current_weread_book_id)
+    local fs=require('libs/libkoreader-lfs')
+    assert(bytes(pure_index)==pure_index_bytes and bytes(pure_target)==pure_archive
+        and not fs.symlinkattributes(wrong_catalog_index) and not fs.symlinkattributes(wrong_version_index)
+        and not fs.symlinkattributes(failed_requests))
+    service_available=true
+    receipts.native_manifest_link_recovers_missing_target_index=true
+    receipts.native_manifest_link_rejects_damaged_proof=true
     receipts.native_manifest_link_without_standard_catalog=true
     backward()
 end,function()

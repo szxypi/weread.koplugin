@@ -793,14 +793,23 @@ function M.link_catalog(settings,account,source,current)
     if not lfs then return end
     local chapters,by_uid={},{}
     local source_seen=false
+    local function same_manifest(entry)
+        return entry.source_files and entry.book_version==source.book_version
+            and entry.source_catalog_sha256==source.source_catalog_sha256
+    end
+    local function is_source(entry)
+        return entry.key==source.key and entry.copy==source.copy and entry_payload(entry)==entry_payload(source)
+    end
+    -- A missing row can hide both a destination and a conflicting path
+    -- claim. Reconstruct only entries from the source's verified catalog.
+    local repair=recovery_context(settings,current,function(entry)
+        return same_manifest(entry) and (entry.chapter_uid~=source.chapter_uid or is_source(entry))
+    end)
     local ok,complete=pcall(scan_list_entries,lfs,book_dir,account,book_id,current,nil,nil,function(entry)
-        if not entry.source_files or entry.book_version~=source.book_version or entry.source_catalog_sha256~=source.source_catalog_sha256
-            or not candidate_present(lfs,book_dir,entry) then return end
+        if not same_manifest(entry) or not candidate_present(lfs,book_dir,entry) then return end
         local uid=entry.chapter_uid
         if uid==source.chapter_uid then
-            if entry.key==source.key and entry.copy==source.copy and entry_payload(entry)==entry_payload(source) then
-                source_seen=true
-            end
+            if is_source(entry) then source_seen=true end
             return
         end
         local previous=by_uid[uid]
@@ -824,7 +833,7 @@ function M.link_catalog(settings,account,source,current)
         elseif previous.copies then
             previous.copies[#previous.copies+1]=entry
         end
-    end)
+    end,repair)
     if not ok or not complete or not source_seen or #chapters==0 then return end
     chapters[#chapters+1]={chapterUid=source.chapter_uid,files=source.source_files}
     return chapters,function(uid)
