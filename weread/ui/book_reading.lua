@@ -1,6 +1,7 @@
 -- Prepare an uncached book without blocking the native UI event loop.
 local Access = require("weread.lib.read_access")
 local Catalog = require("weread.lib.chapter_catalog")
+local CachePath = require("weread.lib.chapter_cache_path")
 local Content = require("weread.lib.content")
 local Link = require("weread.lib.network_link")
 local Source = require("weread.lib.shelf_source")
@@ -9,6 +10,7 @@ local UIManager = require("ui/uimanager")
 local _ = require("weread.lib.plugin_util").tr
 local M = {}
 local rate_limit_message='WeRead is limiting requests. Download stopped. Please try again later.'
+local handoff_changed_message='Reading position or cache changed. Please try again.'
 
 local function integer(value, maximum)
     local n = tonumber(value)
@@ -170,6 +172,7 @@ function M.cancel(host)
     if host.book_reading_worker then host.book_reading_worker:cancel() end
     if context.web_request then require('weread.ui.web_renewal').cancel(host,context.web_request) end
     if context.recovery_schedule and UIManager.unschedule then UIManager:unschedule(context.recovery_schedule) end
+    if context.open_schedule then UIManager:unschedule(context.open_schedule) end
     if context.complete then host.downloader:cancelRequest(context.complete, "reading_cancelled") end
     close_busy(host, context)
     if context.pending_shelf_redraw then require('weread.ui.shelf_popup').resumeMetadata(host,context) end
@@ -220,22 +223,30 @@ function M.start(host, book, view, origin, cached_fallback)
     local access = Source.web_access(host.settings)
     if not access then return false end
     M.cancel(host)
-    local document=host.ui and host.ui.document
+    local settings,library,ui=host.settings,host.library_db,host.ui
+    local document=ui and ui.document
     local context = { epoch = host.discovery_epoch or 0, view = view, shelf_owner = origin and origin.owner,
-        scope = host.settings:get_auth_scope(), account = host.library_db and host.library_db:accountKey(),
-        fingerprint = WorkerSettings.fingerprint(host.settings), api_key=host.settings:get('api_key',''),
+        scope = settings:get_auth_scope(), account = library and library:accountKey(),
+        fingerprint = WorkerSettings.fingerprint(settings), api_key=settings:get('api_key',''),
         document=document, file=document and document.file, session=host._reader_session_gen }
     host.book_reading_context = context
-    local function current()
+    local function identity_current()
         local now_document=host.ui and host.ui.document
-        return host.book_reading_context == context and (host.discovery_epoch or 0) == context.epoch
-            and (not view or host._book_detail_view == view)
-            and (not origin or origin.current())
-            and (not host.library_db or host.library_db:accountKey() == context.account)
-            and host.settings:auth_scope_matches(context.scope)
-            and host.settings:get('api_key','')==context.api_key
+        return not host._weread_suspended and host.settings==settings and host.library_db==library and host.ui==ui
+            and (not library or library:accountKey() == context.account)
+            and settings:auth_scope_matches(context.scope) and settings:get('api_key','')==context.api_key
             and now_document==context.document and (not now_document or now_document.file==context.file)
             and host._reader_session_gen==context.session
+    end
+    local function origin_current()
+        return (host.discovery_epoch or 0)==context.epoch
+            and (not view or host._book_detail_view==view) and (not origin or origin.current())
+    end
+    local function current()
+        return host.book_reading_context==context and origin_current() and identity_current()
+    end
+    local function download_current()
+        return current() and WorkerSettings.fingerprint(settings)==context.fingerprint
     end
     local function fail(message,use_cache)
         if host.book_reading_context ~= context then return end
@@ -365,9 +376,9 @@ function M.start(host, book, view, origin, cached_fallback)
             latest.chapters=chapters
             close_busy(host,context)
             local download_book
-            context.complete=function(success,path)
+            context.complete=function(success,path,receipt)
                 if host.book_reading_context~=context then return end
-                if not current() or WorkerSettings.fingerprint(host.settings)~=context.fingerprint then M.cancel(host);return end
+                if not download_current() then M.cancel(host);return end
                 if not success then
                     if path=='web_expired' then
                         context.complete=nil
@@ -375,14 +386,48 @@ function M.start(host, book, view, origin, cached_fallback)
                         UIManager:scheduleIn(0.1,context.recovery_schedule)
                     elseif path=='reading_unavailable' or path=='offline' then fail(nil,true)
                     elseif path=='rate_limited' and cached_fallback then fail(rate_limit_message,true)
+                    elseif path=='reading_handoff_changed' then fail(handoff_changed_message)
                     else M.cancel(host) end
                     return
                 end
-                UIManager:scheduleIn(0.1,function()
+                local uid=target.chapterUid
+                if type(receipt)~='table' or receipt.book_id~=id or receipt.chapter_uid~=uid
+                    or receipt.path~=path or type(receipt.stamp)~='string' then
+                    fail(handoff_changed_message)
+                    return
+                end
+                local stamp=receipt.stamp
+                local function archive_current()
+                    if CachePath.file_stamp(path)~=stamp then return false end
+                    local record=Access.load_cached_book(settings,id)
+                    local cached=record and record.cached_chapters
+                    return type(cached)=='table' and cached[uid]==path
+                end
+                local function open_current(closed)
+                    if host.book_reading_context or not identity_current()
+                        or WorkerSettings.fingerprint(settings)~=context.fingerprint then return false end
+                    if not closed then return origin_current() end
+                    return (host.discovery_epoch or 0)==context.epoch+1 and not host._book_detail_view and not host.shelf_view
+                end
+                local function dispatch_guard(closed)
+                    if not open_current(closed) then return false end
+                    if archive_current() then return true end
+                    host:showInfo(_(handoff_changed_message))
+                    return false
+                end
+                context.open_schedule=function()
+                    context.open_schedule=nil
                     if host.book_reading_context~=context then return end
-                    if not current() then M.cancel(host);return end
-                    host.book_reading_context=nil;host:openFile(path,nil,download_book)
-                end)
+                    if not download_current() then M.cancel(host);return end
+                    if not archive_current() then fail(handoff_changed_message);return end
+                    -- The real UI close cancels active work and advances the
+                    -- navigation epoch. Both sides of it still own this file.
+                    host.book_reading_context=nil
+                    host:openFile(path,nil,download_book,open_current,{
+                        archive_stamp=stamp,dispatch_guard=dispatch_guard,
+                    })
+                end
+                UIManager:scheduleIn(0.1,context.open_schedule)
             end
             download_book={};for key,value in pairs(latest) do download_book[key]=value end
             download_book.bookVersion=result.source_version
@@ -391,6 +436,7 @@ function M.start(host, book, view, origin, cached_fallback)
             local launched,accepted=pcall(host.downloader.start,host.downloader,download_book,{target},'chapter',{
                 single_chapter=true,offer_read=false,silent_completion=true,on_complete=context.complete,reading_auth_recovery=true,
                 prepared_reader=reader,reading_cached_fallback=cached_fallback~=nil,
+                bind_reader_open=true,read_current=download_current,
                 on_reading_auth_updated=function(before,after)
                     if current() and context.fingerprint==before and Source.web_access(host.settings) then
                         context.fingerprint=after

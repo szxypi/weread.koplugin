@@ -18,6 +18,23 @@ local function same(a,b)
     if not a or not b then return a==b end
     return a.mode==b.mode and a.dev==b.dev and a.ino==b.ino and a.size==b.size and a.modification==b.modification
 end
+function M.file_stamp(path)
+    if type(path)~='string' or path=='' then return end
+    local info=stat(path)
+    if info and info.mode=='file' then
+        -- Keep device and inode exact across the download worker boundary.
+        return ('%.0f:%.0f:%.0f:%.0f:%.0f'):format(info.dev,info.ino,info.size,info.modification,info.change)
+    end
+end
+
+function M.published_stamp(path,source_stamp)
+    local stamp=M.file_stamp(path)
+    -- A rename can update ctime without changing the packaged file.
+    if stamp and source_stamp and stamp:match('^(.+):')==source_stamp:match('^(.+):') then
+        return stamp
+    end
+end
+
 local function inside(path,dir)
     if type(path)~='string' or path:sub(1,#dir+1)~=dir..'/' then return false end
     local name=path:sub(#dir+2)

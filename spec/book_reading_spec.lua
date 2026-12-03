@@ -32,6 +32,10 @@ package.preload["weread.lib.content"] = function() return {
         return true
     end,
 } end
+local stamps={}
+package.preload["weread.lib.chapter_cache_path"]=function()
+    return {file_stamp=function(path) return stamps[path] end}
+end
 local Reading = require("weread.ui.book_reading")
 local projected = assert(Reading.catalog(catalog))
 expect(projected[1].chapterUid == "1", "chapter ID normalization")
@@ -141,7 +145,7 @@ do
 end
 
 local function fixture()
-    tasks, saved_catalogs = {}, 0
+    tasks, saved_catalogs, stamps = {}, 0, {}
     local state = { owner = "a", online = true, auth = true, login = true, epoch = 1, downloads = 0, errors = 0,
         cancellations = 0, catalog_writes = 0, opened = 0 }
     local cookies = { wr_vid = "900000", wr_skey = "synthetic-web-access" }
@@ -179,6 +183,16 @@ local function fixture()
                 if state.download then expect(complete == state.download.options.on_complete, "cancelled another download") end
             end,
         } }
+    function state.complete_download(path)
+        local download=state.download
+        local id=download.book.book_id
+        local uid=download.chapter.chapterUid
+        books[id]=books[id] or {book_id=id}
+        books[id].cached_chapters={[uid]=path}
+        local stamp='1:2:3:4:5'
+        stamps[path]=stamp
+        return download.options.on_complete(true,path,{path=path,book_id=id,chapter_uid=uid,stamp=stamp})
+    end
     return host, state, cookies, books
 end
 local book = { book_id = "900001", title = "Old title" }
@@ -227,7 +241,7 @@ expect(saved_catalogs == 1 and state.catalog_writes == 1 and not host.busy_messa
 expect(state.download.options.single_chapter and state.download.options.silent_completion and not state.download.options.offer_read,
     "read required another completion dialog")
 expect(state.download.options.prepared_reader == result.reader, "verified reader preparation was lost at download start")
-state.download.options.on_complete(true, "/cache/chapter.epub")
+state.complete_download("/cache/chapter.epub")
 expect(state.opened == 0, "opened before downloader released its job")
 tasks[1]()
 expect(state.path == "/cache/chapter.epub" and not host.book_reading_context, "native reader was not opened")
@@ -295,7 +309,7 @@ for _,phase in ipairs({'prepare','renewal_queued','transfer','handoff','account_
     local deferred=phase=='transfer' or phase=='handoff'
     if phase=='renewal_queued' or deferred then preparation.complete(preparation.task()) end
     if phase=='renewal_queued' then test_state.download.options.on_complete(false,'web_expired')
-    elseif phase=='handoff' then test_state.download.options.on_complete(true,'/cache/chapter.epub')
+    elseif phase=='handoff' then test_state.complete_download('/cache/chapter.epub')
     elseif phase=='account_changed' then test_state.owner='other'
     elseif phase=='credential_changed' then test_cookies.wr_skey='another-login' end
     test_state.online=false
@@ -353,14 +367,16 @@ Reading.start(host, book); local old = state.job
 Reading.start(host, book); local replacement = host.book_reading_context
 old.complete(old.task())
 expect(host.book_reading_context == replacement and state.downloads == 0, "old callback cancelled replacement")
-for _, change in ipairs({ "cancel", "session", "navigation" }) do
-    host, state = fixture(); Reading.start(host, book); state.job.complete(state.job.task())
-    local complete = state.download.options.on_complete
-    complete(true, "/cache/stale.epub")
+for _, change in ipairs({ "cancel", "session", "navigation", "credentials" }) do
+    local cookies
+    host, state, cookies = fixture(); Reading.start(host, book); state.job.complete(state.job.task())
+    state.complete_download("/cache/stale.epub")
+    local open_task=assert(tasks[1])
     if change == "cancel" then Reading.cancel(host)
     elseif change == "session" then state.epoch = 2
+    elseif change == "credentials" then cookies.wr_skey='new-session'
     else host.discovery_epoch = 2 end
-    tasks[1]()
+    open_task()
     expect(state.opened == 0 and not host.book_reading_context, "late download opened: " .. change)
 end
 for _, change in ipairs({ "offline", "login", "worker", "catalog", "storage", "download" }) do
@@ -419,7 +435,7 @@ expect(Reading.start(host,cb_book),'verified CB reading did not start')
 result=state.job.task();state.job.complete(result)
 expect(result.book_id==cb_book.book_id and state.download.book.book_id==cb_book.book_id
     and state.downloads==1,'CB reading did not reach the normal chapter downloader')
-state.download.options.on_complete(true,'/cache/cb.epub');tasks[1]()
+state.complete_download('/cache/cb.epub');tasks[1]()
 expect(state.path=='/cache/cb.epub','CB download did not open the native reader')
 for _i,id in ipairs({'CB_','CB_'..string.rep('a',65),'CB_a/b','CB_a_b','MP_WXS_synthetic'}) do
     host,state=fixture()
@@ -433,7 +449,7 @@ Reading.start(host,book);result=state.job.task();expect(result.source_version==7
 state.job.complete(result)
 expect(state.download.book.bookVersion==7 and latest.bookVersion==99,'new source reused shelf version or relabelled old cache')
 expect(state.download.book~=latest and latest.cached_file=='/cache/old-source.epub','new download mutated the existing source record')
-state.download.options.on_complete(true,'/cache/new-source.epub');tasks[1]()
+state.complete_download('/cache/new-source.epub');tasks[1]()
 for _i,value in ipairs({true,'7',-1,2147483648,1.5}) do
     host,state=fixture();Reading.start(host,book);result=state.job.task();result.source_version=value;state.job.complete(result)
     expect(state.downloads==0 and not host.busy_message,'malformed source version reached downloader')
@@ -469,7 +485,7 @@ renewed(cookies)
 expect(state.job and state.downloads==0,'renewal did not restart preparation')
 state.job.complete(state.job.task())
 expect(state.downloads==1 and state.download.options.reading_auth_recovery,'renewed preparation did not enter guarded chapter download')
-state.download.options.on_complete(true,'/cache/renewed.epub');tasks[1]()
+state.complete_download('/cache/renewed.epub');tasks[1]()
 expect(state.path=='/cache/renewed.epub','renewed reading did not open')
 
 host,state,cookies=fixture();active_state=state;renew_calls=0

@@ -27,6 +27,8 @@ def main():
     parser.add_argument("--height", type=int, default=800)
     parser.add_argument("--dpi", type=int, default=167)
     parser.add_argument("--reading-flow", action="store_true", help="Exercise uncached Read and a fresh offline reopen")
+    parser.add_argument("--first-download-handoff", choices=("worker", "selection", "account", "destination", "archive"),
+                        help="Test a late change while opening a freshly downloaded chapter")
     parser.add_argument('--long-reading-catalog',action='store_true',help='Sync progress in the final chapter of a 20,000-chapter book')
     parser.add_argument('--quick-read',action='store_true',help='Finish the signed-in reading flow via the book hold menu')
     parser.add_argument('--shelf-tap-read',choices=('cover','list'),help='Open a shelf book by tapping its cover or list row')
@@ -177,6 +179,7 @@ def main():
         parser.error('--shelf-tap-read requires the regular --reading-flow')
     if args.eink_standard_fallback and (not args.reading_flow or args.quick_read or args.reading_auth_recovery or args.process_loss):
         parser.error('--eink-standard-fallback requires the regular --reading-flow')
+    if args.first_download_handoff and not args.reading_flow:parser.error("--first-download-handoff requires --reading-flow")
     if args.reading_auth_recovery and not args.reading_flow:parser.error('--reading-auth-recovery requires --reading-flow')
     if args.resume_service_recovery and not args.cached_resume:
         parser.error('--resume-service-recovery requires --cached-resume')
@@ -364,6 +367,7 @@ def main():
     if args.shelf_tap_read:environment['WEREAD_TEST_SHELF_TAP_READ']=args.shelf_tap_read
     if args.eink_standard_fallback:environment['WEREAD_TEST_EINK_STANDARD_FALLBACK']='1'
     if args.reading_auth_recovery:environment['WEREAD_TEST_READING_AUTH_RECOVERY']=args.reading_auth_recovery
+    if args.first_download_handoff:environment['WEREAD_TEST_FIRST_DOWNLOAD_HANDOFF']=args.first_download_handoff
     if args.resume_service_recovery:environment['WEREAD_TEST_RESUME_SERVICE_RECOVERY']='1'
     if args.resume_network_disconnect:environment['WEREAD_TEST_RESUME_NETWORK_DISCONNECT']='1'
     if args.reader_chapter_recovery:environment['WEREAD_TEST_READER_CHAPTER_RECOVERY']=args.reader_chapter_recovery

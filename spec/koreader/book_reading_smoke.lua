@@ -522,6 +522,67 @@ local function arm_eink_fallback()
     }
     assert(code==200,'could not configure the isolated catalog failure')
 end
+local handoff_name=os.getenv('WEREAD_TEST_FIRST_DOWNLOAD_HANDOFF')
+local handoff,handoff_case
+if handoff_name then
+    local id,uid='900001','2'
+    local open_file,close_ui,start=plugin.openFile,plugin.closeWeReadUI,plugin.downloader.start
+    local function replace_archive(path)
+        local original=assert(io.open(path,'rb'))
+        local bytes=original:read('*a');original:close()
+        local backup=path..'.fixture-backup'
+        assert(os.rename(path,backup))
+        local file=assert(io.open(path,'wb'));assert(file:write(bytes));assert(file:close())
+        assert(require('weread.ui.cached_chapter_open').stamp(path)~=
+            require('weread.ui.cached_chapter_open').stamp(backup))
+        return function() assert(os.rename(backup,path)) end
+    end
+    plugin.openFile=function(self,path,callback,book,...)
+        if book and tostring(book.book_id or book.bookId)==id and not handoff then
+            self.openFile=open_file
+            self.closeWeReadUI=function(host)
+                host.closeWeReadUI=close_ui
+                close_ui(host)
+                if handoff_name=='archive' then
+                    handoff=replace_archive(path)
+                elseif handoff_name=='selection' then
+                    host:showBookshelf()
+                    assert(host.shelf_view)
+                    handoff=function() end
+                elseif handoff_name=='account' then
+                    local epoch=host.settings:get('auth_epoch',0)
+                    host.settings.store:saveSetting('auth_epoch',epoch+1)
+                    handoff=function() host.settings.store:saveSetting('auth_epoch',epoch) end
+                elseif handoff_name=='destination' then
+                    local saved=assert(host.settings:get_book(id))
+                    assert(saved.cached_chapters[uid]==path)
+                    assert(host.settings:record_download(id,saved,{cached_chapters={[uid]=path..'.missing'}}))
+                    handoff=function()
+                        assert(host.settings:record_download(id,saved,{cached_chapters={[uid]=path}}))
+                    end
+                end
+            end
+        end
+        return open_file(self,path,callback,book,...)
+    end
+    if handoff_name=='worker' then
+        plugin.downloader.start=function(downloader,book,chapters,suffix,options)
+            if type(options.on_complete)=='function' and options.single_chapter then
+                local complete=options.on_complete
+                options.on_complete=function(ok,path,...)
+                    assert(ok and path,'test download did not complete')
+                    handoff=replace_archive(path)
+                    return complete(ok,path,...)
+                end
+            end
+            return start(downloader,book,chapters,suffix,options)
+        end
+    end
+    handoff_case={name=handoff_name,restore=function()
+        plugin.openFile,plugin.closeWeReadUI,plugin.downloader.start=open_file,close_ui,start
+        handoff()
+    end}
+end
 if shelf_tap_layout then
     local tr=require('weread.lib.plugin_util').tr
     local function find(items,label)
@@ -625,6 +686,26 @@ if auth_mode=='repeat401' or auth_mode=='forbidden' or auth_mode=='limited' then
     pump(function() return not plugin.book_reading_context end)
     assert(not Reader.instance and plugin._book_detail_view,'persistent 401 opened a reader or lost the book')
     auth_reset();clean_popups(plugin._book_detail_view);press(plugin._book_detail_view,'▤ Read')
+end
+if handoff_case then
+    pump(function() return handoff~=nil end)
+    for _i=1,4 do tick() end
+    -- Release the original first so a failed baseline keeps the real artifact.
+    handoff_case.restore()
+    assert(not Reader.instance,'fresh Read dispatched after '..handoff_case.name..' changed')
+    assert(not plugin.book_reading_context,'blocked handoff left a reading request active')
+    plugin:closeWeReadUI()
+    clean_popups(fm)
+    plugin:showBookstore()
+    press(plugin.shelf_view,'For you')
+    pump(function() return not plugin.discovery_loading and plugin.discovery_state and #plugin.discovery_state.books>0 end)
+    for _,book in ipairs(plugin.discovery_state.books) do
+        if tostring(book.book_id or book.bookId)=='900001' then store_book=book;break end
+    end
+    plugin.shelf_view.on_select(store_book)
+    pump(function() return plugin._book_detail_view and not plugin.book_metadata_context end)
+    press(plugin._book_detail_view,'▤ Read')
+    print('PASS: rejected first-download '..handoff_case.name..' change and retried original chapter')
 end
 pump(function() return Reader.instance and Reader.instance.weread and Reader.instance.document:getPageCount() > 1 end)
 local reader = Reader.instance

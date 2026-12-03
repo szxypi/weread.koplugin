@@ -224,11 +224,11 @@ function Downloader:_releaseStandby(dl)
     end
 end
 
-function Downloader:_notifyCompletion(dl, ok, value)
+function Downloader:_notifyCompletion(dl, ok, value, receipt)
     if not dl or dl.completion_notified then return end
     dl.completion_notified = true
     if type(dl.on_complete) ~= "function" then return end
-    local called, err = pcall(dl.on_complete, ok == true, value)
+    local called, err = pcall(dl.on_complete, ok == true, value, receipt)
     if not called then
         logger.warn("download completion callback failed:",
             log_error(err))
@@ -899,6 +899,8 @@ function Downloader:start(book, chapters, suffix, options)
         footnote_scans = not resumable and {} or nil,
         single_chapter = options.single_chapter == true,
         stage_chapter_copy = options.stage_chapter_copy == true and options.single_chapter == true and not options.prefetch,
+        bind_reader_open = options.bind_reader_open == true and options.single_chapter == true
+            and not options.stage_chapter_copy and not options.prefetch,
         separate_chapters = options.separate_chapters == true and options.single_chapter ~= true,
         include_annotations = false,
         open_on_complete = options.open_on_complete == true,
@@ -1724,17 +1726,22 @@ function Downloader:_step(dl)
                 end
                 local css, footnote_stats = dl.state.css
                 if render_checkpoints then css, footnote_stats = self:_renderCheckpointFootnotes(dl) end
-                local path, chapter_paths, staged_copy
+                local path, chapter_paths, staged_copy, reader_receipt
                 if dl.single_chapter then
                     local chapter = dl.selected[1]
                     local uid = tostring(chapter.chapterUid or 1)
-                    path, staged_copy = Content.save_chapter_epub(
+                    local stamp
+                    path, staged_copy, stamp = Content.save_chapter_epub(
                         self.settings, packaging_book, chapter, dl.bodies[uid],
                         (dl.assets_by_uid and dl.assets_by_uid[uid]) or dl.assets,
                         css, dl.source_identity, source_for(uid), nil,
                         (dl.native_chapter_resources or dl.full_auth_scope) and native_guard or nil,
-                        dl.stage_chapter_copy
+                        dl.stage_chapter_copy, nil, dl.bind_reader_open
                     )
+                    if dl.bind_reader_open then
+                        reader_receipt={path=path,stamp=stamp,chapter_uid=uid,
+                            book_id=ReadAccess.display_book_id(packaging_book.book_id or packaging_book.bookId)}
+                    end
                 elseif dl.separate_chapters then
                     local paths = {}
                     for chapter_index, chapter in ipairs(dl.selected) do
@@ -1784,7 +1791,7 @@ function Downloader:_step(dl)
                     )
                 end
                 return { path = path, chapter_paths = chapter_paths, cache_dir = packaging_book.cache_dir,
-                    footnote_stats = footnote_stats, staged_copy = staged_copy }
+                    footnote_stats = footnote_stats, staged_copy = staged_copy, reader_receipt = reader_receipt }
             end)
         end)
         local path = ok and package and package.path or package
@@ -1802,6 +1809,22 @@ function Downloader:_step(dl)
             dl.progress_dialog = nil
         end
         self:_releaseStandby(dl)
+        local reader_receipt = ok and package and package.reader_receipt
+        if ok and dl.bind_reader_open then
+            if not chapter_open_current(dl.read_current) then
+                self:_cleanupWorkspace(dl)
+                self:_notifyCompletion(dl, false, "navigation_changed")
+                self:_finishJob(dl)
+                return
+            end
+            if not reader_receipt or reader_receipt.path~=path or not reader_receipt.stamp
+                or require('weread.lib.chapter_cache_path').file_stamp(path)~=reader_receipt.stamp then
+                self:_cleanupWorkspace(dl)
+                self:_notifyCompletion(dl, false, "reading_handoff_changed")
+                self:_finishJob(dl)
+                return
+            end
+        end
         if ok then
             dl.footnote_stats = package.footnote_stats or dl.footnote_stats
             local book_id = tostring(dl.book.book_id or dl.book.bookId or "")
@@ -1923,7 +1946,7 @@ function Downloader:_step(dl)
             "failed_thought_batches=", tostring(dl.annotation_failed_batches),
             "footnotes_converted=", tostring(dl.footnote_stats and dl.footnote_stats.converted or 0),
             "footnotes_unresolved=", tostring(dl.footnote_stats and dl.footnote_stats.unresolved or 0))
-        self:_notifyCompletion(dl, true, path)
+        self:_notifyCompletion(dl, true, path, reader_receipt)
         self:_finishJob(dl)
         if dl.open_on_complete then
             if chapter_open_current(dl.read_current) then self.open_file(path,dl.book) end
