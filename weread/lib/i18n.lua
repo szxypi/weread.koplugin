@@ -2225,7 +2225,6 @@ local zh = {
     ["No matching linked local originals."] = "没有匹配的本机原文件关联。",
     ["Find downloaded translations"] = "查找已下载译文",
     ["No saved translated copies."] = "没有已保存的译文副本。",
-    ["Unavailable translated copies in this batch: %1"] = "本批次不可读取的译文副本：%1",
     ["Restore the translated EPUB at its saved location, or download its translation again from the original book."] = "请将译文 EPUB 放回原保存位置，或从原书重新下载译文。",
     ["The saved translated copy is unavailable or has changed."] = "已保存的译文副本已变化或不可用。",
     ["Find downloaded articles"] = "搜索已下载文章",

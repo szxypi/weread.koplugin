@@ -48,22 +48,25 @@ local function matches(value,terms,fold)
 end
 
 local function scan(host,account,before,query)
-    local items,examined,unavailable_count={},0,0
+    local items={}
     local last_row,next_page
     local needle=Search.prepare(query)
     local terms=needle and Search.terms(needle)
     local fold=terms and Search.cached_fold()
     if Store.visit(host.library_db,account,before,nil,function(value)
         if terms and not matches(value,terms,fold) then return end
-        -- Page by registrations so unavailable files count once and a batch
-        -- cannot open more than PAGE_SIZE archives looking for readable copies.
-        if examined==PAGE_SIZE then next_page=last_row;return false end
-        examined=examined+1
+        -- Keep unavailable registrations in their original order and count
+        -- them toward the same bound as readable copies.
+        if #items==PAGE_SIZE then next_page=last_row;return false end
         last_row=value.row
         local ok,copy=pcall(verify,value)
-        if ok and copy then items[#items+1]=copy else unavailable_count=unavailable_count+1 end
+        if not ok or not copy then
+            copy={row=value.row,title=value.title,unavailable=true,
+                path=Text.valid(value.path,4096,false) and value.path or nil}
+        end
+        items[#items+1]=copy
     end) then
-        return {copies=items,after=next_page,unavailable=unavailable_count}
+        return {copies=items,after=next_page}
     end
 end
 
@@ -149,15 +152,19 @@ function M.open(host,view,current)
     local function render(result,state,batch)
         local items={}
         if batch>1 then items[1]={text=_('Previous results'),key='previous',batch=batch-1} end
-        if result.unavailable>0 then
-            items[#items+1]={text=T(_('Unavailable translated copies in this batch: %1'),result.unavailable),
-                key='unavailable',unavailable=true}
-        end
         for _index,copy in ipairs(result.copies) do
-            local name=copy.path:match('[^/]+$')
-            local text=copy.title~='' and copy.title or name
-            items[#items+1]={text=text,mandatory=T(_('%1 chapters'),copy.chapters),post_text=Protocol.utf8_substr(name,60),
-                key=copy.row,copy=copy}
+            local name=copy.path and copy.path:match('[^/]+$')
+            local title=copy.title~='' and copy.title or name or _('Unavailable')
+            local item={text=title,key=copy.row,post_text=name and name~=title and Protocol.utf8_substr(name,60) or nil}
+            if copy.unavailable then
+                item.mandatory=_('Unavailable')
+                item.unavailable=true
+                item.saved_path=copy.path
+            else
+                item.mandatory=T(_('%1 chapters'),copy.chapters)
+                item.copy=copy
+            end
+            items[#items+1]=item
         end
         state.cursors[batch+1]=result.after
         if result.after then
@@ -189,8 +196,10 @@ function M.open(host,view,current)
                 if not idle() or not item.idx or menu.item_table[item.idx]~=item or menu:getPageNumber(item.idx)~=menu.page then return end
                 if item.batch then load(shown,item.batch);return end
                 if item.unavailable then
-                    host:showInfo(_('Restore the translated EPUB at its saved location, or download its translation again from the original book.'))
-                    return
+                    local guidance=_('Restore the translated EPUB at its saved location, or download its translation again from the original book.')
+                    local details=require('ui/widget/textviewer'):new{title=item.text,
+                        text=item.saved_path and item.saved_path..'\n\n'..guidance or guidance}
+                    return Popup.show(menu,details)
                 end
                 local copy=item.copy
                 if not copy then return end
@@ -248,7 +257,7 @@ function M.open(host,view,current)
         end
         local before,query=state.cursors[batch],state.query
         return work(menu or view,page_scope(),function() return scan(host,account,before,query) end,function(result)
-            if type(result)~='table' or type(result.copies)~='table' or type(result.unavailable)~='number' then
+            if type(result)~='table' or type(result.copies)~='table' then
                 unavailable(host);return
             end
             render(result,state,batch)

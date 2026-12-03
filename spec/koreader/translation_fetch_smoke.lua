@@ -233,10 +233,11 @@ if offline_process then
             local file=assert(io.open(fixture.path,'wb'));assert(file:write(contents));assert(file:close())
         end
         assert(store.record(shelf.library_db,account,fixture))
+        return fixture.path
     end
     for n=1,80 do register(('find-translation-%03d'):format(n),'资料 ＡＲＣＨ '..n,archive) end
-    register('find-translation-missing','资料 ＡＲＣＨ 缺失')
-    register('find-translation-corrupt','资料 ＡＲＣＨ 损坏',('x'):rep(#archive))
+    local missing_path=register('find-translation-missing','资料 ＡＲＣＨ 缺失')
+    local corrupt_path=register('find-translation-corrupt','',('x'):rep(#archive))
     chooser,view=saved_translations(shelf)
     local function choose(index)
         local target_page=chooser:getPageNumber(index)
@@ -258,25 +259,32 @@ if offline_process then
         chooser:updateItems(1,true)
         return assert(chooser:getFocusItem().entry.key)
     end
-    local function unavailable_row(count)
-        local label=require('weread.lib.plugin_util').T(tr('Unavailable translated copies in this batch: %1'),count)
-        for index,row in ipairs(chooser.item_table) do
-            if row.text==label then
-                assert(not row.copy,'unavailable translation was offered for reading')
-                return index
-            end
-        end
-        error('unavailable registered translations were hidden')
+    local function check_unavailable(index,title,registered_path)
+        local row=assert(chooser.item_table[index])
+        local filename=registered_path:match('[^/]+$')
+        assert(row.text==title and row.post_text==(filename~=title and filename or nil) and row.mandatory==tr('Unavailable')
+            and row.unavailable and row.saved_path==registered_path and not row.copy,
+            'missing or corrupt translation did not expose a separate unavailable row')
     end
-    local function dismiss_info(expected)
-        local widget=UIManager:getTopmostVisibleWidget()
-        assert(widget and widget.text==tr(expected),'unexpected saved translation report')
-        UIManager:close(widget)
+    local function check_recovery(index,registered_path)
+        choose(index)
+        local details=assert(chooser._shelf_popup)
+        local guidance=tr('Restore the translated EPUB at its saved location, or download its translation again from the original book.')
+        assert(UIManager:getTopmostVisibleWidget()==details and details.title==chooser.item_table[index].text
+            and details.text==registered_path..'\n\n'..guidance,'unavailable translation recovery did not show its own path')
+        UIManager:close(details)
+        assert(popup.current(view,chooser) and not chooser._shelf_popup and not shelf._cached_chapter_open,
+            'recovery guidance replaced the list or started opening a file')
     end
-    assert(unavailable_row(2)==1)
+    check_unavailable(1,'find-translation-corrupt.epub',corrupt_path)
+    check_unavailable(2,'资料 ＡＲＣＨ 缺失',missing_path)
+    shelf.library_db.accountKey=function() return 'different-test-account' end
+    chooser:onMenuSelect(chooser.item_table[1])
+    assert(not chooser._shelf_popup,'a retired account could view the recovery path')
+    shelf.library_db.accountKey=active_account
     local batch=chooser.item_table
-    choose(1)
-    dismiss_info('Restore the translated EPUB at its saved location, or download its translation again from the original book.')
+    check_recovery(1,corrupt_path)
+    check_recovery(2,missing_path)
     assert(chooser.item_table==batch and not shelf._cached_chapter_open,'status opened an unavailable EPUB')
     chooser:onGotoPage(2)
     local hidden=assert(chooser.item_group[1].entry)
@@ -286,14 +294,14 @@ if offline_process then
     assert(not shelf._cached_chapter_open,'a previous-page translation could be opened')
     local visit=store.visit
     store.visit=function(...) while true do socket.sleep(.1) end end
-    chooser:onMenuSelect(chooser.item_table[2])
+    chooser:onMenuSelect(chooser.item_table[3])
     store.visit=visit
     local verifying=assert(shelf._cached_chapter_open)
     chooser:onGotoPage(2)
     assert(not shelf._cached_chapter_open and not verifying.worker.job and chooser.item_table==batch,
         'changing pages did not cancel the previous translation selection')
-    assert(#chooser.item_table==60 and chooser.item_table[60].text==tr('More results'))
-    choose(60)
+    assert(#chooser.item_table==61 and chooser.item_table[61].text==tr('More results'))
+    choose(61)
     assert(#chooser.item_table==24 and chooser.item_table[1].text==tr('Previous results'),
         'unfiltered inventory did not span two batches')
     chooser:onGotoPage(2)
@@ -310,21 +318,28 @@ if offline_process then
 
     search('　ａｒｃｈ FIND-TRANSLATION ９００００１　')
     pump(function() return not shelf._cached_chapter_open end)
-    assert(popup.current(view,chooser) and chooser.page==1 and #chooser.item_table==60
-        and unavailable_row(2)==1 and chooser.item_table[60].text==tr('More results'),
+    assert(popup.current(view,chooser) and chooser.page==1 and #chooser.item_table==61
+        and chooser.item_table[61].text==tr('More results'),
         'title, filename and book ID did not combine')
-    chooser:onGotoPage(chooser:getPageNumber(60))
+    check_unavailable(1,'资料 ＡＲＣＨ 缺失',missing_path)
+    chooser:onGotoPage(chooser:getPageNumber(61))
     local search_page=chooser.page
     local search_focus=focus(chooser.item_group[2])
-    choose(60)
-    assert(#chooser.item_table==23 and chooser.item_table[1].text==tr('Previous results'),
+    choose(61)
+    assert(#chooser.item_table==22 and chooser.item_table[1].text==tr('Previous results'),
         'filtered pagination double counted unavailable copies or missed readable copies')
     choose(1)
     assert(chooser.page==search_page and chooser:getFocusItem().entry.key==search_focus,'returning lost search focus')
     search('缺失')
     pump(function() return not shelf._cached_chapter_open end)
-    assert(#chooser.item_table==1 and unavailable_row(1)==1 and popup.current(view,chooser),
+    assert(#chooser.item_table==1 and popup.current(view,chooser),
         'a search with only unavailable matches was reported empty')
+    check_unavailable(1,'资料 ＡＲＣＨ 缺失',missing_path)
+    check_recovery(1,missing_path)
+    search('find-translation-corrupt')
+    pump(function() return not shelf._cached_chapter_open end)
+    assert(#chooser.item_table==1,'an unavailable copy without a title was not searchable by filename')
+    check_unavailable(1,'find-translation-corrupt.epub',corrupt_path)
     search('不存在的译文副本')
     pump(function() return not shelf._cached_chapter_open end)
     assert(#chooser.item_table==1 and chooser.item_table[1].text==tr('No matching books.')
@@ -351,6 +366,12 @@ if offline_process then
     UIManager:close(UIManager:getTopmostVisibleWidget())
     assert(os.rename(moved_copy,copy))
     popup.close(view)
+    local restored=assert(io.open(missing_path,'wb'));assert(restored:write(archive));assert(restored:close())
+    chooser,view=saved_translations(shelf)
+    assert(chooser.item_table[2].copy.path==missing_path and not chooser.item_table[2].unavailable,
+        'a restored, verified copy kept its unavailable status after reopening the list')
+    check_unavailable(1,'find-translation-corrupt.epub',corrupt_path)
+    popup.close(view)
     assert(os.rename(path,moved))
     chooser=saved_translations(shelf)
     search(filename..' 900001')
@@ -366,7 +387,8 @@ if offline_process then
         original_bookmark_preserved=true,translated_copy_opened=true,bilingual_mode_retained=true,network_requests=0,
         return_from_copy=true,missing_or_changed_original_preserved_page=true,foreign_account_excluded=true,
         downloaded_translation_selection=true,downloaded_translation_search=true,copy_read_without_original=true,
-        unavailable_translation_status=true,hidden_and_inflight_selection_cancelled=true,
+        unavailable_translation_status=true,unavailable_translation_details=true,restored_copy_rechecked=true,
+        hidden_and_inflight_selection_cancelled=true,
         local_handoffs=true,original_pending_position_preserved=true,close_upload_attempts=attempts,busy_sync_preserved=true});out:close()
     reader:onClose(false);print('PASS: new-process offline translation return, position, bookmark, and account guard');return
 end
