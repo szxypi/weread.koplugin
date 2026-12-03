@@ -2211,10 +2211,10 @@ function M:showBookMenu(book, options)
         if has_chapters or full or summary and summary.has_checkpoints then
             list[#list+1]=downloaded_action
         end
-        if offline_check then list[#list+1]=offline_check end
         local retained_index=#list+1
         if retained_epub then list[retained_index]=retained_action end
         for index=before_native+1,#actions do list[#list+1]=actions[index] end
+        if offline_check then list[#list+1]=offline_check end
         if summary and summary.has_cache then
             local function clear_cache(full_path)
                 if self._book_detail_view~=view or not cache_scope or not cache_scope() then return end

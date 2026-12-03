@@ -171,7 +171,7 @@ function M.start(host,view,load,current)
     end,function(result)
         local saved=book()
         if not saved or not result or not Catalog.current(host,saved,result.source,Open.stamp) then
-            return host:showInfo(_('Could not check offline chapters. Refresh the details and try again.'))
+            return host:showInfo(_('Could not check offline chapters. Reopen the book details and try again.'))
         end
         present(host,view,result)
     end,{message=_('Checking offline EPUB chapters…\nTap or press a key to cancel.')})
