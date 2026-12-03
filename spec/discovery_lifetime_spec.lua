@@ -288,6 +288,68 @@ expect(current_view~=view and current_view._shelf_popup:getInputText()=='saved q
 cached=nil
 plugin,state=empty_store();plugin:showBookstore();drain()
 expect(not plugin.discovery_state and state.calls==0,'redrawing an empty store fetched the opening chart')
+do
+    expect(not plugin.shelf_view.data.empty_actions, 'connected bookstore showed offline shortcuts')
+    local old_downloads = package.loaded['weread.ui.download_library']
+    local old_epub = package.loaded['weread.ui.device_epub']
+    local download_owner, epub_owner
+    package.loaded['weread.ui.download_library'] = {show=function(p) download_owner=p.shelf_view end}
+    package.loaded['weread.ui.device_epub'] = {open=function(p) epub_owner=p.shelf_view end}
+    local p,s = empty_store()
+    p.isNetworkConnected = function() return false end
+    p:openBookstore()
+    local owner = p.shelf_view
+    local shortcuts = owner.data.empty_actions
+    expect(#shortcuts==2 and shortcuts[1].text=='Downloaded books' and shortcuts[2].text=='Search saved books',
+        'offline bookstore did not offer both local account actions')
+    shortcuts[1].callback();drain()
+    expect(download_owner==owner and s.cancelled and s.calls==0, 'downloads lost its origin or failed to supersede restore')
+    download_owner=nil
+    owner._shelf_popup={};shortcuts[1].callback();owner._shelf_popup=nil
+    p._weread_suspended=true;shortcuts[1].callback();p._weread_suspended=nil
+    p._download_library_job={};shortcuts[1].callback();p._download_library_job=nil
+    s.account='another';shortcuts[1].callback();s.account='account-a'
+    p:showBookstore();shortcuts[1].callback();drain()
+    expect(not download_owner, 'an inactive offline bookstore opened downloads')
+    p.discovery_state={account=s.account,kind='search',keyword='absent',books={},history={},loaded_at=os.time()}
+    p:showBookstore()
+    expect(not p.shelf_view.data.empty_actions and p.shelf_view.data.empty_text=='No search results.',
+        'empty search results were replaced by the offline landing actions')
+
+    s.account=nil;p.discovery_state=nil;p:openBookstore()
+    owner=p.shelf_view;shortcuts=owner.data.empty_actions
+    expect(#shortcuts==1 and shortcuts[1].text=='Open local EPUB' and not owner.callbacks.on_open_device_epub,
+        'guest bookstore offered an account action or duplicate file chooser')
+    shortcuts[1].callback();drain()
+    expect(epub_owner==owner and s.calls==0, 'guest could not open a local file from the offline bookstore')
+    s.account='legacy-account'
+    local skill='skill-account'
+    p.library_db.forOfficialProfile=function() return {accountKey=function() return skill end} end
+    p.isNetworkConnected=function() return true end
+    p.settings.settings_file='protected-fixture'
+    p:openBookstore();drain()
+    shortcuts=p.shelf_view.data.empty_actions
+    expect(#shortcuts==2 and shortcuts[1].text=='Open local EPUB' and shortcuts[2].text=='Search saved books',
+        'protected bookstore exposed a different account’s downloads or hid its own saved books')
+    local old_search=Cache.search_books
+    local searches,notices=0,0
+    Cache.search_books=function(_host,query)
+        expect(query=='','offline shortcut submitted a remote keyword')
+        searches=searches+1;return {account=skill,books={}}
+    end
+    p.showInfo=function(_,message)
+        expect(message=='No books found.', 'empty local results did not report a cache miss')
+        notices=notices+1
+    end
+    shortcuts[2].callback();shortcuts[2].callback();drain()
+    expect(searches==1 and notices==1 and s.calls==0, 'saved search duplicated its scan or accessed the bookstore service')
+    shortcuts[2].callback();skill='different-skill';drain()
+    shortcuts[2].callback();drain()
+    expect(searches==2 and notices==1, 'a stale search used or displayed a changed account')
+    Cache.search_books=old_search
+    package.loaded['weread.ui.download_library']=old_downloads
+    package.loaded['weread.ui.device_epub']=old_epub
+end
 Cache.read=read_cache
 plugin,state=host();view=state.open()
 plugin.library_db.getShelfStatus=function() return {present=true,book={finishReading=1}} end

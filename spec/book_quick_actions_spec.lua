@@ -139,4 +139,96 @@ do
     by_label(o._shelf_popup,'Pin on this device').callback();revoke();flush()
     expect(calls==0,'stale local pin shortcut ran after account change')
 end
+package.loaded['weread.ui.checkpoint_reading']={has_plan=function(h,b)
+    assert(b.book_id=='42')
+    return h.plan==true
+end}
+package.loaded['weread.ui.native_direct_reading']={start=function(h,b,view,options)
+    assert(b==book and options.cached==true)
+    if view==h.origin then assert(options.shelf_current()) else assert(view==h.detail_view and not options.shelf_current) end
+    h.native_view=view
+    return true
+end}
+local function cached_fixture(kind)
+    local h,o,c,revoke=managed(true)
+    h.settings={get_book=function(_,id) assert(id=='42');return h.record end};h.origin=o
+    h.library_db.getShelfEntry=function(_,id) assert(id=='42');return h.on_shelf end
+    h.record={book_id='42',_library_account_key='owner'}
+    if kind=='full' then h.record.cached_full_book='full.epub'
+    elseif kind=='single' then h.record.cached_chapters={['3']='chapter.epub'}
+    elseif kind=='legacy' then h.record.cached_file='legacy.epub'
+    elseif kind=='native' then h.native=true
+    elseif kind=='plan' then h.plan=true end
+    function h:bookRecordHasDownload(record)
+        assert(record==self.record)
+        return record.cached_full_book or record.cached_file or record.cached_chapters and next(record.cached_chapters)
+    end
+    function h:nativeChapterCachePresent(id,repair)
+        assert(id=='42' and repair==nil,'unexpected directory scan')
+        return self.native==true,self.unknown_directory
+    end
+    function h:showBookMenu(selected) assert(selected==book);self.detail_view={};return self.detail_view end
+    function h:showSavedChapters(id,detail,reader,on_empty)
+        assert(id=='42' and detail==self.detail_view and not reader)
+        self.saved=detail;self.empty=on_empty
+    end
+    function h:showInfo(message) self.notice=message end
+    return h,o,c,revoke
+end
+local function shortcut(h,o,c,b)
+    assert(Quick.open(h,o,b or book,c))
+    return by_label(o._shelf_popup,'Downloaded chapters')
+end
+for _,kind in ipairs({'full','single','legacy','plan','native'}) do
+    local h,o,c=cached_fixture(kind)
+    local button=shortcut(h,o,c)
+    expect(button,'no shortcut for '..kind)
+    button.callback();flush()
+    if kind=='native' then expect(h.native_view==o and not h.saved,'native picker did not retain its page')
+    else
+        expect(h.saved==h.detail_view and h.saved._download_book_record()==h.record,'wrong standard picker or book')
+        h.record._library_account_key='other'
+        expect(not h.saved._download_book_record(),'open picker retained a foreign book record')
+    end
+end
+for _,kind in ipairs({'empty','foreign','conflict','empty_directory'}) do
+    local h,o,c=cached_fixture((kind=='foreign' or kind=='conflict') and 'full' or 'empty')
+    if kind=='foreign' then h.record._library_account_key='other'
+    elseif kind=='conflict' then h.record.bookId='43';h.native=true
+    elseif kind=='empty_directory' then h.unknown_directory=true end
+    expect(not shortcut(h,o,c),'shortcut offered for '..kind)
+end
+for _,case in ipairs({
+    {on_shelf=true,offered=true},
+    {on_shelf=false,offered=false},
+    {on_shelf=false,recent='owner',offered=true},
+    {on_shelf=true,recent='other',offered=false},
+    {on_shelf=true,owner='other',recent='owner',offered=false},
+}) do
+    local h,o,c=cached_fixture('full')
+    h.record._library_account_key=case.owner
+    h.record.recent_read_account=case.recent
+    h.on_shelf=case.on_shelf
+    expect((shortcut(h,o,c)~=nil)==case.offered,'legacy ownership was not respected')
+end
+do
+    local h,o,c=cached_fixture('single');h.native=true
+    shortcut(h,o,c).callback();flush()
+    assert(h.saved and not h.native_view);h.empty()
+    expect(h.native_view==h.detail_view,'empty standard catalog did not fall back to native downloads')
+end
+do
+    local h,o,c=cached_fixture('full');local b=shortcut(h,o,c)
+    b.callback();h.record.cached_full_book=nil;flush()
+    expect(h.notice and not h.saved and not h.native_view,'opened a removed cache')
+end
+do
+    local h,o,c,revoke=cached_fixture('native');shortcut(h,o,c).callback();revoke();flush()
+    expect(not h.native_view,'stale page opened its native catalog')
+end
+do
+    local h,o,c=cached_fixture('full');local changing={book_id='42'}
+    shortcut(h,o,c,changing).callback();changing.bookId='43';flush()
+    expect(not h.saved and not h.detail_view,'conflicting book aliases opened the catalog')
+end
 print('PASS: book quick actions ('..checks..' checks)')

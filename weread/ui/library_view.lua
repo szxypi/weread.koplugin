@@ -1468,13 +1468,19 @@ function LibraryView:content()
     if self.on_prepare_visible_status then content._status_view = self end
     if #source == 0 then
         table.insert(content, VerticalSpan:new{ width = Size.padding.large })
-        if self.on_open_device_epub then
-            local open = Button:new{
-                text = _("Open local EPUB"), width = self.content_width,
-                show_parent = self, callback = after_tap(self.on_open_device_epub),
-            }
-            table.insert(content, open)
-            self._focus_item_rows[1] = { open }
+        local actions = self.empty_actions
+        if not actions and self.on_open_device_epub then
+            actions = { { text = _("Open local EPUB"), callback = self.on_open_device_epub } }
+        end
+        if actions and #actions > 0 then
+            for index, action in ipairs(actions) do
+                local button = Button:new{
+                    text = action.text, width = self.content_width,
+                    show_parent = self, callback = after_tap(action.callback),
+                }
+                table.insert(content, button)
+                self._focus_item_rows[index] = { button }
+            end
             return content
         end
         table.insert(content, TextWidget:new{
@@ -2187,6 +2193,7 @@ function M.show(data, callbacks)
         status_text = data.status_text,
         summary_text = data.summary_text,
         empty_text = data.empty_text,
+        empty_actions = data.empty_actions,
         actions = data.actions,
         on_open_device_epub = callbacks.on_open_device_epub,
         on_resume_device_epub = callbacks.on_resume_device_epub,

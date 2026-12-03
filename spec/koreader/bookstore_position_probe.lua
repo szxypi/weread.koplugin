@@ -99,7 +99,22 @@ local function press(label)
     end
     error('offline batch unavailable: '..label)
 end
-if stage=='write' then
+if stage=='downloads' then
+    dofile(arg[1]..'/spec/koreader/download_origin_case.lua')(host, wait_until, focus, batch, query)
+elseif stage=='write' then
+    if scope=='guest' then
+        host:openBookstore();wait_for_store()
+        local landing=assert(host.shelf_view)
+        assert(not host.discovery_state and #landing._focus_item_rows==1)
+        local open=landing._focus_item_rows[1][1]
+        assert(open.text==require('weread.lib.plugin_util').tr('Open local EPUB'))
+        UI:forceRePaint()
+        open:onTapSelectButton()
+        wait_until(function() return host._device_epub_picker end)
+        assert(host._device_epub_picker.chooser and host.shelf_view==landing)
+        require('weread.ui.device_epub').cancel(host)
+        host:closeWeReadUI()
+    end
     if personal then
         local preferences=host.settings:get('home')
         preferences.recent_limit=24;preferences.view_mode='cover'

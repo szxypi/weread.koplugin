@@ -1,4 +1,5 @@
 """A deterministic, self-authored EPUB fixture for bounded upload validation."""
+import hashlib
 import io,zipfile
 
 TEXT=('This synthetic chapter verifies that an uploaded book can be opened in the native reader. '
@@ -47,3 +48,16 @@ def build_reading():
 <html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><title>Synthetic chapter</title></head><body><h1>Synthetic chapter</h1>'''
         +''.join(paragraphs)+'''</body></html>''').encode()
     return _archive(files)
+
+
+def make_indexed_book(directory):
+    """Write a readable fixture with the source identity used by cached WeRead EPUBs."""
+    folder = directory / '900001'
+    folder.mkdir()
+    book = folder / 'indexed.epub'
+    book.write_bytes(build_reading())
+    with zipfile.ZipFile(book, 'a') as archive:
+        checksum = hashlib.sha256(archive.read('EPUB/chapter.xhtml')).hexdigest()
+        identity = f'schema=1\nbook_id=900001\nbook_version=1\nchapter_count=1\ntext_digest={checksum}\n'.encode()
+        archive.writestr('OEBPS/weread-source.txt', identity + b'source_id=' + hashlib.sha256(identity).hexdigest().encode() + b'\n')
+    return book

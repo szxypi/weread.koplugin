@@ -6,27 +6,14 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
-import zipfile
 
 from run_persistent_ui_probe import extract_candidate, run_child
-from synthetic_upload_epub import build_reading
+from synthetic_upload_epub import build_reading, make_indexed_book
 
 
 def digest(path):
     with path.open('rb') as source:
         return hashlib.file_digest(source, 'sha256').digest()
-
-
-def make_indexed_book(directory):
-    folder = directory / '900001'
-    folder.mkdir()
-    book = folder / 'indexed.epub'
-    book.write_bytes(build_reading())
-    with zipfile.ZipFile(book, 'a') as archive:
-        checksum = hashlib.sha256(archive.read('EPUB/chapter.xhtml')).hexdigest()
-        identity = f'schema=1\nbook_id=900001\nbook_version=1\nchapter_count=1\ntext_digest={checksum}\n'.encode()
-        archive.writestr('OEBPS/weread-source.txt', identity + b'source_id=' + hashlib.sha256(identity).hexdigest().encode() + b'\n')
-    return book
 
 
 def main():

@@ -3,6 +3,7 @@ local ButtonDialog=require('ui/widget/buttondialog')
 local UI=require('ui/uimanager')
 local Popup=require('weread.ui.shelf_popup')
 local Protocol=require('weread.lib.protocol')
+local Snapshot=require('weread.lib.shelf_snapshot')
 local _=require('weread.lib.plugin_util').tr
 local M={}
 
@@ -28,12 +29,21 @@ function M.change(host,id,module,current,owner,title)
     return require(module).open(host,id,nil,title)
 end
 
+local function chapter_source(host,id)
+    if not host.settings then return end
+    local book,conflict=require('weread.lib.download_book_record').load(host,id)
+    if conflict then return end
+    -- Only probe paths indexed for this book and the native presence marker.
+    -- Directory walks and EPUB verification belong to the catalog workers.
+    if book and host:bookRecordHasDownload(book) then return 'standard' end
+    if require('weread.ui.checkpoint_reading').has_plan(host,book or {book_id=id}) then return 'standard' end
+    if host.nativeChapterCachePresent and host:nativeChapterCachePresent(id) then return 'eink' end
+end
+
 function M.open(host,owner,book,current,local_groups,local_pin)
     if not current() or owner._shelf_popup or type(book)~='table' then return false end
-    local raw=book.book_id or book.bookId
-    if (type(raw)~='string' and type(raw)~='number') or Protocol.is_mp_book(raw) then return false end
-    local id=tostring(raw)
-    if id=='' or #id>256 or id:find('[%z%c]') then return false end
+    local id=Snapshot.persisted_id(book)
+    if not id or Protocol.is_mp_book(id) then return false end
     local membership,finished=M.available(host,id)
     if not current() then return false end
     local dialog
@@ -42,7 +52,7 @@ function M.open(host,owner,book,current,local_groups,local_pin)
             UI:nextTick(function()
                 if not current() or not Popup.current(owner,dialog) then return end
                 Popup.close(owner)
-                if current() and tostring(book.book_id or book.bookId or '')==id then callback() end
+                if current() and Snapshot.persisted_id(book)==id then callback() end
             end)
         end
     end
@@ -55,14 +65,23 @@ function M.open(host,owner,book,current,local_groups,local_pin)
             host:showBookRecord(book,bookstore and bookstore.cached and {cached_only=true} or nil)
         end)}},
     }
-    if host.settings and host.settings.get_auth_scope then
-        local cached,conflict=require('weread.lib.read_access').load_cached_book(host.settings,id)
-        if not conflict and require('weread.ui.checkpoint_reading').has_plan(host,cached or book) then
-            table.insert(buttons,2,{{text=_('Downloaded chapters'),callback=action(function()
-                local detail=host:showBookMenu(book)
-                if detail then host:showSavedChapters(id,detail) end
-            end)}})
-        end
+    if chapter_source(host,id) then
+        table.insert(buttons,2,{{text=_('Downloaded chapters'),callback=action(function()
+            local source=chapter_source(host,id)
+            if source=='eink' then
+                return require('weread.ui.native_direct_reading').start(host,book,owner,{cached=true,shelf_current=current})
+            end
+            if not source then return host:showInfo(_('No downloaded chapters found.')) end
+            local detail=host:showBookMenu(book)
+            if not detail then return end
+            detail._download_book_record=function() return require('weread.lib.download_book_record').load(host,id) end
+            host:showSavedChapters(id,detail,nil,function()
+                if Snapshot.persisted_id(book)==id and host.nativeChapterCachePresent and host:nativeChapterCachePresent(id) then
+                    return require('weread.ui.native_direct_reading').start(host,book,detail,{cached=true})
+                end
+                host:showInfo(_('No downloaded chapters found.'))
+            end)
+        end)}})
     end
     if type(local_groups)=='function' then buttons[#buttons+1]={{text=_('Local groups for this book'),callback=action(local_groups)}} end
     if type(local_pin)=='table' and type(local_pin.callback)=='function' then

@@ -1099,8 +1099,10 @@ else
         assert(standard_record)
         require('ui/network/manager').isConnected=function() return false end
         local tr=require('weread.lib.plugin_util').tr
-        local target=input.mode=='select_native_downloads' and input.path or input.standard
+        local native=input.mode=='select_native_downloads' or input.mode=='select_filtered_eink'
+        local target=native and input.path or input.standard
         local anchor=standard_record.anchor
+        local restore
         if input.mode=='select_standard_detail' then
             local details=assert(host:showBookMenu(assert(host.settings:get_book(id))))
             assert(details._footer_actions[3].text==tr('▤ Continue reading'))
@@ -1109,6 +1111,8 @@ else
                 if button.text==tr('Read standard download') then choose=button end
             end
             UI:forceRePaint();assert(choose,'ordinary copy is missing from the detail actions'):onTapSelectButton()
+        elseif input.mode:match('^select_filtered_') then
+            restore=dofile(arg[1]..'/spec/koreader/download_filter_tap_case.lua')(host,id,native,pump)
         else
             require('weread.ui.download_library').show(host)
             pump(function() return host.shelf_view and host.shelf_view._discovery_tab=='downloads' end)
@@ -1132,15 +1136,23 @@ else
                 os.exit(0)
             elseif input.mode=='select_native_downloads' then
                 buttons[3][1].callback()
-                pump(function() return host._native_direct_reading and host._native_direct_reading.menu end)
-                local menu=host._native_direct_reading.menu
-                assert(not Reader.instance and #menu.item_table==2,'explicit E-Ink selection bypassed the saved chapters')
-                menu:onMenuSelect(menu.item_table[1])
-                local file=assert(io.open(home..'/anchor','rb'));anchor=assert(file:read('*a'));file:close()
             else buttons[2][1].callback() end
         end
-        pump(function() return Reader.instance and Reader.instance.document.file==target end)
+        if native then
+            pump(function() return host._native_direct_reading and host._native_direct_reading.menu end)
+            local menu=host._native_direct_reading.menu
+            assert(not Reader.instance and #menu.item_table==2,'explicit E-Ink selection bypassed the saved chapters')
+            menu:onMenuSelect(menu.item_table[1])
+            local file=assert(io.open(home..'/anchor','rb'));anchor=assert(file:read('*a'));file:close()
+        end
+        pump(function()
+            if input.mode=='select_filtered_standard' then
+                assert(not host._book_detail_view,'a tap on the standard download reopened its details')
+            end
+            return Reader.instance and Reader.instance.document.file==target
+        end)
         assert(Reader.instance.document:isXPointerInCurrentPage(anchor),'the selected copy did not restore its own page')
+        if restore then restore() end
         print('WEREAD_NATIVE_HOME='..json.encode{ok=true,mode=input.mode,network_blocked=true})
         os.exit(0)
     end

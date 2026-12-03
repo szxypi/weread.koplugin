@@ -54,6 +54,18 @@ event['900001']._library_account_key='a';event['900001'].book_id='900002'
 expect(Data.recent_time(event_book,event,'a')==20,'mismatched book supplied a local time')
 event['900001'].book_id='900001';event['900001'].home_recent_at=10
 expect(Data.recent_time(event_book,event,'a')==20,'older local time replaced a newer cloud time')
+local clock = require('weread.lib.shelf_time')
+local mixed_book = {bookId='900001',readUpdateTime='1700000000123'}
+local mixed_local = {['900001']={book_id='900001',home_recent_at=1700000001,home_recent_account='a'}}
+expect(Data.recent_time(mixed_book,mixed_local,'a')==1700000001
+    and Data.recent_time(mixed_book,mixed_local,'b')==1700000000,'mixed timestamp units changed the latest event')
+mixed_book.readUpdateTime,mixed_local['900001'].home_recent_at=1700000000,'1700000001999'
+expect(Data.recent_time(mixed_book,mixed_local,'a')==1700000001,'millisecond local event was dropped')
+expect(clock.date(1700000000999)==os.date('%Y-%m-%d',1700000000)
+    and clock.value(253402300799)==253402300799,'reading date or valid seconds changed')
+for _,time in ipairs({0,253402300800,999999999999,1000000000000.5,10000000000000,math.huge}) do
+    expect(clock.value(time)==nil,'invalid reading timestamp accepted')
+end
 local off_shelf={
     ['900001']={book_id='900001',title='Local book',author='Local author',recent_read_at=50,recent_read_account='a',_library_account_key='a'},
     ['CB_LocalBook']={book_id='CB_LocalBook',title='Imported local book',recent_read_at=40,recent_read_account='a'},

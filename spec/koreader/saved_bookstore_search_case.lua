@@ -73,9 +73,45 @@ return function(host,stage,switch_account,wait_until,flush_actions,protected)
         return menu
     end
 
+    -- A fresh account has no saved landing page, but the shared local catalog is searchable.
+    open_store('965230')
+    do
+        local landing=assert(host.shelf_view)
+        assert(not host.discovery_state and #landing._focus_item_rows==2)
+        local downloads,search=landing._focus_item_rows[1][1],landing._focus_item_rows[2][1]
+        assert(downloads.text==tr('Downloaded books') and search.text==tr('Search saved books'))
+        UI:forceRePaint()
+        local area=landing.scroll.dimen
+        assert(downloads.dimen.y>=area.y and downloads.dimen.y+downloads.dimen.h<=search.dimen.y
+            and search.dimen.y+search.dimen.h<=area.y+area.h
+            and downloads.dimen.w==landing.content_width and search.dimen.w==landing.content_width,
+            'offline bookstore buttons overlapped or fell outside the touch viewport')
+        landing:moveFocusTo(1,landing._first_item_focus_row,require('ui/widget/focusmanager').FORCED_FOCUS)
+        landing:onFocusMove({0,1})
+        assert(landing:getFocusItem()==search and landing:onPress(), 'directional selection did not activate local search')
+        wait_until(function() return host._discovery_menu end)
+        local menu=host._discovery_menu
+        assert(landing._shelf_popup==menu and menu.title==tr('Saved bookstore books'))
+        local included=false
+        for _,row in ipairs(menu.item_table) do
+            assert(row.text~=first.title and row.text~=foreign.title,'empty bookstore exposed another account’s private books')
+            if row.text==public.title then included=true end
+        end
+        assert(included,'empty bookstore could not find books already saved on this device')
+        menu:onClose()
+        assert(host.shelf_view==landing and not landing._shelf_popup)
+        downloads:onTapSelectButton()
+        wait_until(function() return host.shelf_view and host.shelf_view._discovery_tab=='downloads' end)
+        host.shelf_view:onClose()
+        wait_until(function() return not host.discovery_loading end)
+        assert(host.shelf_view and host.shelf_view._discovery_tab=='store' and not host.discovery_state
+            and host.shelf_view._focus_item_rows[1][1].text==tr('Downloaded books'),
+            'Back from downloads lost the empty bookstore')
+    end
     open_store('965210')
     local state=assert(host.discovery_state)
     assert(state.keyword=='Past remote query' and state.cursor==20)
+    assert(not host.shelf_view.empty_actions,'a restored bookstore batch retained empty-page actions')
     local recent=require('weread.lib.recent_searches')
     local recent_count=#recent.list(host).entries
     local history=host._bookstore_history

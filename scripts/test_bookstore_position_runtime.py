@@ -9,13 +9,14 @@ from tempfile import TemporaryDirectory
 from run_persistent_ui_probe import extract_candidate
 
 
-def run(runtime):
+def run(runtime, candidate=None):
     repo = Path(__file__).resolve().parent.parent
     probe = repo / 'spec/koreader/bookstore_position_probe.lua'
     with TemporaryDirectory(prefix='weread-bookstore-position-', dir='/dev/shm') as temporary:
         root = Path(temporary)
-        archive = root / 'candidate.zip'
-        subprocess.run(['bash', str(repo / 'scripts/package_release.sh'), str(archive)], check=True, capture_output=True)
+        archive = candidate or root / 'candidate.zip'
+        if not candidate:
+            subprocess.run(['bash', str(repo / 'scripts/package_release.sh'), str(archive)], check=True, capture_output=True)
         for width, height, dpi in ((600, 800, 167), (1264, 1680, 300)):
             for scope in ('protected', 'account', 'guest', 'shared'):
                 profile = root / f'{width}-{scope}'
@@ -32,6 +33,8 @@ def run(runtime):
                     stages += ('replace', 'reopen-stale')
                 elif scope != 'protected':
                     stages += ('stale-page', 'interrupted')
+                if scope == 'account':
+                    stages += ('downloads',)
                 for stage in stages:
                     result = subprocess.run([str(runtime / 'luajit'), str(probe), str(repo), scope, stage],
                                             env=env, cwd=runtime, capture_output=True, text=True, timeout=90)
@@ -44,4 +47,6 @@ def run(runtime):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--koreader', required=True, type=Path)
-    run(parser.parse_args().koreader.resolve())
+    parser.add_argument('--candidate', type=Path, help='existing plugin ZIP to test')
+    args = parser.parse_args()
+    run(args.koreader.resolve(), args.candidate.resolve() if args.candidate else None)

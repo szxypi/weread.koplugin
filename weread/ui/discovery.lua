@@ -166,13 +166,14 @@ function M:showDiscoveryPage(tab, books, options)
     end
     view = LibraryView.show({
         mode = "books", portal = true, title = options.title,
-        empty_text = options.empty_text, actions = Scope.entries(current, options.actions),
+        empty_text = options.empty_text, empty_actions = Scope.entries(current, options.empty_actions),
+        actions = Scope.entries(current, options.actions),
         home_layout = home,
         device_resume_title = device_recent and device_recent.title,
         store_details = tab=='store', store_reason = show_reason,
         status_text = home and self:homeStatusText(),
         summary_text = home and self:homeReadingSummary(),
-        navigation = self:discoveryNavigation(tab, current), books = books,
+        navigation = self:discoveryNavigation(tab, current, options.on_tab_leave), books = books,
         finish_pending = require('weread.ui.finish_offline').snapshot(self),
         cover_mode = cover_mode, paged = true, page = page,
         page_size = layout.page_size, focus_book_index = focus_book_index, cover_columns = layout.columns,
@@ -467,6 +468,7 @@ local function find_saved_books(host,source,current,input,keyword,show)
 end
 
 local function show_saved_book_results(host,owner,scope,search,result,batch,position)
+    if OfficialProfile.account(host)~=search.account then return end
     if type(result)~='table' or result.account~=search.account then
         host:showInfo(_('Could not search saved bookstore books.'));return
     end
@@ -480,7 +482,8 @@ local function show_saved_book_results(host,owner,scope,search,result,batch,posi
     search.cursors[batch+1]=result.next_cursor
     local menu
     local function active()
-        return not host._weread_suspended and scope() and host._discovery_menu==menu and Popup.current(owner,menu)
+        return not host._weread_suspended and scope() and OfficialProfile.account(host)==search.account
+            and host._discovery_menu==menu and Popup.current(owner,menu)
     end
     local function ready() return active() and not menu._shelf_popup end
     local function edit_search()
@@ -876,6 +879,42 @@ local function initialChart()
     return { category_id = "rising", category_title = _("Rising · Published"), rank = true }
 end
 
+local function offline_store_actions(host)
+    local account = OfficialProfile.account(host)
+    local function action(text, open)
+        return { text = text, callback = function()
+            local view = host.shelf_view
+            if host._weread_suspended or not view or view._shelf_popup or host._book_detail_view or host._download_library_job
+                or OfficialProfile.account(host) ~= account then return end
+            cancel_store_restore(host)
+            if not host.discovery_loading then return open(view) end
+        end }
+    end
+    local entries = {}
+    if account and host.library_db:accountKey() == account then
+        entries[1] = action(_("Downloaded books"), function()
+            require("weread.ui.download_library").show(host)
+        end)
+    else
+        entries[1] = action(_("Open local EPUB"), function()
+            require("weread.ui.device_epub").open(host)
+        end)
+    end
+    if account then
+        entries[2] = action(_("Search saved books"), function(view)
+            local current = view._discovery_current
+            local function ready()
+                return current() and not host._weread_suspended and not view._shelf_popup
+                    and OfficialProfile.account(host) == account
+            end
+            return find_saved_books(host, view, ready, "", "", function(search, result)
+                show_saved_book_results(host, view, current, search, result, 1)
+            end)
+        end)
+    end
+    return entries
+end
+
 function M:openBookstore()
     self:showBookstore(nil,'entry')
 end
@@ -926,6 +965,8 @@ function M:showBookstore(batch_direction,entry)
     local restore=not state and {} or nil
     self:showDiscoveryPage("store", state and state.books or {}, {
         title = title, actions = actions,
+        empty_actions = not state and not require('weread.lib.network_link').available(self)
+            and offline_store_actions(self) or nil,
         bookstore_restore=restore,
         bookstore_state=state,rotation_anchor=position and position.anchor,focus_book_id=position and position.focus,
         last_page=batch_direction==-1,

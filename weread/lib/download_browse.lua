@@ -4,7 +4,7 @@ local Search=require('weread.lib.shelf_search')
 local ShelfSnapshot=require('weread.lib.shelf_snapshot')
 local ShelfTime=require('weread.lib.shelf_time')
 local M={KEY='download_library_browse_v1',copy_types={'all','standard','eink','both','saved_text'},
-    sort_orders={'title','author_asc','author_desc','recent','progress_desc','progress_asc'}}
+    sort_orders={'title','author_asc','author_desc','recent','oldest','progress_desc','progress_asc'}}
 local known={}
 for _,kind in ipairs(M.copy_types) do known[kind]=true end
 local known_sort={}
@@ -116,7 +116,8 @@ end
 function M.order(rows,sort,normalize)
     local progress=M.progress_sort(sort)
     local author=sort=='author_asc' or sort=='author_desc'
-    if (not progress and not author and sort~='recent') or #rows<2 then return rows end
+    local by_time=sort=='recent' or sort=='oldest'
+    if (not progress and not author and not by_time) or #rows<2 then return rows end
     if author then normalize=normalize or Search.cached_fold() end
     local ranked={}
     for index,row in ipairs(rows) do
@@ -131,7 +132,7 @@ function M.order(rows,sort,normalize)
             if name~='' then value=normalize(name) end
             if value=='' then value=nil end
         else
-            value=ShelfTime.value(row.readUpdateTime) or 0
+            value=ShelfTime.value(row.readUpdateTime)
         end
         ranked[index]={row=row,index=index,value=value}
     end
@@ -139,7 +140,7 @@ function M.order(rows,sort,normalize)
         if a.value==b.value then return a.index<b.index end
         if a.value==nil then return false end
         if b.value==nil then return true end
-        if sort=='progress_asc' or sort=='author_asc' then return a.value<b.value end
+        if sort=='progress_asc' or sort=='author_asc' or sort=='oldest' then return a.value<b.value end
         return a.value>b.value
     end)
     local books={}

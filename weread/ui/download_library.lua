@@ -1,4 +1,5 @@
 local Data = require('weread.lib.discovery_data')
+local DownloadBook = require('weread.lib.download_book_record')
 local Browse = require('weread.lib.download_browse')
 local PlanBrowse = require('weread.lib.download_plan_browse')
 local NetworkLink = require('weread.lib.network_link')
@@ -20,22 +21,10 @@ local remembered
 local copy_labels = {all='All',standard='Standard downloads',eink='Saved E-Ink chapters',
     both='Both download types',saved_text='Partial saved text'}
 local sort_labels = {title='Title A-Z',author_asc='Author A-Z',author_desc='Author Z-A',recent='Last read time (newest first)',
+    oldest='Last read time (oldest first)',
     progress_desc='Cached progress (highest first)',progress_asc='Cached progress (lowest first)'}
 
-local function book_owner(record)
-    if not record then return end
-    if record._library_account_key ~= nil then return record._library_account_key end
-    return record.home_recent_account or record.recent_read_account
-end
-
-function M.load_book(host, id)
-    local record, conflict = ReadAccess.load_cached_book(host.settings, id)
-    local account = host.library_db and host.library_db:accountKey()
-    if not record or not account then return nil, conflict end
-    local owner = book_owner(record)
-    -- A shelf match can recover an old download without any owner metadata.
-    if owner == account or owner == nil and host.library_db:getShelfEntry(id) then return record end
-end
+M.load_book = DownloadBook.load
 
 local function collect(host, current, progress)
     local account = host.library_db and host.library_db:accountKey()
@@ -75,7 +64,7 @@ local function collect(host, current, progress)
         seen[id] = true
         local record, conflict = ReadAccess.cached_book(saved, id)
         if conflict then return end
-        local owner = book_owner(record)
+        local owner = DownloadBook.owner(record)
         if owner ~= account and (owner ~= nil or not on_shelf) then record = nil end
         local downloaded = host:bookRecordHasDownload(record)
         local retained = Retained.present(record,id,account,current)
@@ -102,7 +91,7 @@ local function collect(host, current, progress)
     for key in pairs(saved) do
         local id = ReadAccess.display_book_id(key)
         local record = id and ReadAccess.cached_book(saved, id)
-        if book_owner(record) == account then append(id, record) end
+        if DownloadBook.owner(record) == account then append(id, record) end
     end
     if cache then
         if not native_complete then
@@ -281,6 +270,22 @@ local function only_retained(book)
     return book._retained_epub and not book._download_standard and not book._download_eink and not book._saved_text
 end
 
+local function read_download(host, book, view, current, kind)
+    if kind == 'standard' then
+        local function load_book() return M.load_book(host,book.bookId) end
+        local latest, conflict = load_book()
+        if not conflict and host:bookRecordHasDownload(latest) then
+            return host:readCachedCopy(latest,nil,{owner=view,current=current,load_book=load_book})
+        end
+        return host:showInfo(_('No cached file.'))
+    elseif kind == 'eink' then
+        local detail = show_detail(host,book,true)
+        if detail then return require('weread.ui.native_direct_reading').start(host,book,detail,{cached=true}) end
+        return
+    end
+    return host:readFromBookList(Data.book(book),view,current,true,book._download_eink)
+end
+
 local function show_actions(host, book, view, current, reload, previous)
     if view._shelf_popup then return end
     local dialog
@@ -306,20 +311,15 @@ local function show_actions(host, book, view, current, reload, previous)
         end)}}}
     else
         buttons={{{text=_(both and 'Continue reading' or 'Read downloaded copy'),callback=action(function()
-            host:readFromBookList(Data.book(book),view,current,true,book._download_eink)
+            read_download(host,book,view,current)
         end)}}}
     end
     if both then
         buttons[#buttons+1]={{text=_('Read standard download'),callback=action(function()
-            local function load_book() return M.load_book(host,book.bookId) end
-            local latest,conflict=load_book()
-            if not conflict and host:bookRecordHasDownload(latest) then
-                host:readCachedCopy(latest,nil,{owner=view,current=current,load_book=load_book})
-            else host:showInfo(_('No cached file.')) end
+            read_download(host,book,view,current,'standard')
         end)}}
         buttons[#buttons+1]={{text=_('Read saved E-Ink chapter'),callback=action(function()
-            local detail=show_detail(host,book,true)
-            if detail then require('weread.ui.native_direct_reading').start(host,book,detail,{cached=true}) end
+            read_download(host,book,view,current,'eink')
         end)}}
     end
     if book._saved_text and not only_saved_text(book) then
@@ -907,7 +907,7 @@ local function read_progress(host,rows,current,done)
     end,{cancellable=true,delay_notice=true})
 end
 
-local function render(host, rows, plans, browse, matches, reopened_list, normalize, more_downloads)
+local function render(host, rows, plans, browse, matches, reopened_list, normalize, more_downloads, back)
     local query, key = browse.query, browse.copy_type
     local positions = Browse.positions(browse)
     local position = positions[key]
@@ -916,13 +916,13 @@ local function render(host, rows, plans, browse, matches, reopened_list, normali
     normalize = normalize or Search.cached_fold()
     local books = Browse.order(Browse.filter(matches,key),browse.sort,normalize)
     local function redraw(next_plans,next_browse,next_matches,next_list)
-        return render(host,rows,next_plans,next_browse,next_matches,next_list,normalize,more_downloads)
+        return render(host,rows,next_plans,next_browse,next_matches,next_list,normalize,more_downloads,back)
     end
     local function at(next_position)
         positions[key]=next_position
         return browse
     end
-    local function reload(next_position,next_list) load(host, at(next_position), next_list) end
+    local function reload(next_position,next_list) load(host, at(next_position), next_list, back) end
     local unfinished,saved_plans,by_revision={},{},{}
     for _,entry in ipairs(plans) do
         local list=entry.record.saved_only and saved_plans or unfinished
@@ -976,6 +976,8 @@ local function render(host, rows, plans, browse, matches, reopened_list, normali
     host:showDiscoveryPage('downloads', books, {
         title = query == '' and title or T(_('%1 · %2'), title, query),
         download_view = download_view,
+        on_back = back and function() return back(download_view) end,
+        on_tab_leave = back and function() host._download_origin_token = nil end,
         download_progress_prepared = Browse.progress_sort(browse.sort),
         rotation_anchor = anchor,
         focus_book_id = position and position.focus_book_id,
@@ -1133,6 +1135,8 @@ local function render(host, rows, plans, browse, matches, reopened_list, normali
                 Retained.show(host,book.bookId,view,current)
             elseif book._saved_text and (key=='saved_text' or only_saved_text(book)) then
                 open_saved_text(host,book,by_revision[book._saved_text_plan],view,current)
+            elseif host.settings:get('shelf').tap_to_read == true then
+                read_download(host,book,view,current,key)
             else show_detail(host,book) end
         end,
         on_hold = function(book, view, current)
@@ -1145,6 +1149,7 @@ local function render(host, rows, plans, browse, matches, reopened_list, normali
 end
 
 function M.cancel(host)
+    if host._weread_suspended then host._download_origin_token = nil end
     local job = host._download_library_job
     if not job then return end
     host._download_library_job = nil
@@ -1223,8 +1228,25 @@ run = function(host,current,label,task,done,options)
     if not called or not started then complete() end
 end
 
-load = function(host, browse, reopened_list)
-    local current = Scope.capture(host, host.shelf_view)
+load = function(host, browse, reopened_list, back, entering)
+    local owner = host.shelf_view
+    local scope = Scope.capture(host, owner, nil, {allow_shelf_redraw=entering})
+    local page, books = owner and owner.page, owner and owner.books
+    local shelf = entering and owner._shelf_return_position and owner._shelf_return_position()
+    local shelf_scope = shelf and Scope.capture(host, host._download_origin_token, '_download_origin_token')
+    local function current()
+        if not entering then return scope() end
+        local active = host.shelf_view
+        if not active or active.page ~= page or active._shelf_closed or active._shelf_popup or host._profile_view
+            or host._saved_shelf_open or host.book_metadata_context or host.book_reading_context then return false end
+        if scope() and active.books == books then return true end
+        -- The shelf recreates its rows when a cover arrives after the options menu closes.
+        if shelf_scope and shelf_scope() and active._shelf_return_position then
+            local now = active._shelf_return_position()
+            return now and now.account == shelf.account and require('weread.lib.shelf_browse').same(shelf, now)
+        end
+        return false
+    end
     local account=host.library_db and host.library_db:accountKey()
     local transfer=require('weread.lib.shelf_snapshot_transfer')
     local compression=transfer.compression()
@@ -1237,12 +1259,25 @@ load = function(host, browse, reopened_list)
         local matches=result and type(result.rows)=='table' and type(result.plans)=='table'
             and Browse.matching(result.rows,browse.query,result.matches)
         if not matches then host:showInfo(_('Could not load downloaded books.'));return end
-        render(host,result.rows,result.plans,browse,matches,reopened_list,nil,result.more_downloads==true)
+        if entering then host:closeWeReadUI() end
+        render(host,result.rows,result.plans,browse,matches,reopened_list,nil,result.more_downloads==true,back)
     end,{cancellable=true,receive=receive,finish=finish})
 end
 
 function M.show(host)
-    host:closeWeReadUI()
+    if host._weread_suspended then return end
+    local back = require('weread.ui.download_origin').capture(host)
+    if back then
+        -- Keep the source usable if the disk scan fails or is cancelled.
+        if host.book_metadata_context then host:cancelBookMetadata() end
+        if host.book_reading_context then host:cancelBookReading() end
+        if host.shelf_refreshing then host:cancelShelfRefresh() end
+        host:cancelDiscoveryRequest()
+        local loader = package.loaded['weread.ui.saved_shelf_open']
+        if loader then loader.cancel(host) end
+    else
+        host:closeWeReadUI()
+    end
     local db=host.library_db
     local account=db and db:accountKey()
     if account and (not remembered or remembered.account~=account) then
@@ -1251,7 +1286,7 @@ function M.show(host)
         remembered={account=account,browse=saved,saved=saved}
     end
     local browse=account and remembered and Browse.normalize(remembered.browse)
-    load(host,browse or Browse.new())
+    load(host,browse or Browse.new(),nil,back,back ~= nil)
 end
 
 function M.clearBrowsePosition() remembered=nil end

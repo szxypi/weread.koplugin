@@ -19,6 +19,7 @@ local function probe()
             {replace_cookies=true}))
     end
     if stage=='save' then login('12345678') end
+    if stage=='direct' then login('900000') end
     require('ui/network/manager').isConnected=function() return false end
     local Loader=require('pluginloader')
     Loader.enabled_plugins,Loader.disabled_plugins,Loader.loaded_plugins={},{},{}
@@ -42,6 +43,9 @@ local function probe()
             assert(socket.gettime()<deadline,'download task list did not settle')
             UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01)
         end
+    end
+    if stage=='direct' or stage=='direct-reopen' then
+        return dofile(source..'/spec/koreader/downloaded_book_tap_case.lua')(host,pump,stage,assert(arg[3]))
     end
     local function active() return true end
     local function store()
@@ -153,9 +157,15 @@ local function probe()
     new_menu:onMenuSelect(previous)
     assert(not new_menu._shelf_popup,'removed row still opened a task')
     host:closeWeReadUI()
+    local previous_source=require('weread.lib.shelf_source').mode(settings)
     assert(settings:set_shelf_source('native'))
     local other_source=open_list(true,23)
-    assert(other_source.title==_('Saved partial downloads') and other_source.page==1)
+    if require('weread.lib.shelf_source').mode(settings)==previous_source then
+        -- Protected builds have one effective source even when the legacy preference changes.
+        assert(other_source.title:find('saved',1,true) and other_source.page==2)
+    else
+        assert(other_source.title==_('Saved partial downloads') and other_source.page==1)
+    end
     host:closeWeReadUI()
     assert(settings:set_shelf_source('auto'))
     local original_source=open_list(true,23)

@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Verify persisted download task lists across two standalone KOReader processes."""
+"""Verify offline download task lists and opening an indexed book after restart."""
 import argparse
 import os
 from pathlib import Path
 import tempfile
 
 from run_persistent_ui_probe import extract_candidate, run_child
+from synthetic_upload_epub import make_indexed_book
 
 
 def main():
@@ -26,9 +27,10 @@ def main():
                        EMULATE_BW_SCREEN='1', EMULATE_BB_TYPE='BB8', EMULATE_READER_W=str(width),
                        EMULATE_READER_H=str(height), EMULATE_READER_DPI=str(dpi),
                        SDL_VIDEODRIVER='dummy', LD_LIBRARY_PATH=str(runtime / 'libs'))
-            for stage in ('save', 'reopen'):
+            indexed = make_indexed_book(Path(root))
+            for stage in ('save', 'reopen', 'direct', 'direct-reopen'):
                 code, out, repaint = run_child(
-                    [str(runtime / 'luajit'), str(probe), str(source), stage], env, b'', runtime)
+                    [str(runtime / 'luajit'), str(probe), str(source), stage, str(indexed)], env, b'', runtime)
                 output = out.decode(errors='replace')
                 passes = [line for line in output.splitlines() if line.startswith('PASS:')]
                 if code or repaint or len(passes) != 1:

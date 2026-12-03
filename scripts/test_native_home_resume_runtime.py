@@ -302,9 +302,10 @@ def check_read_entry(runtime, candidate, server, width, height, dpi, entry):
 def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoint_retry_only=False,
         catalog_selection_only=False, mixed_navigation_only=False, paused_resume_only=False, archive=None,
         duplicate_only=False, sidecar_only=False, read_entries=None, retained_resume_only=False,
-        dispatch_swap_only=False, shelf_cache_presence_only=False):
+        dispatch_swap_only=False, shelf_cache_presence_only=False, download_filter_only=False):
     read_entries_only = read_entries_only or bool(read_entries)
     standard_modes = ('standard_cancel', 'standard_home', 'standard_menu', 'standard_shelf', 'standard_downloads')
+    filter_modes = ('select_filtered_standard', 'select_filtered_eink')
     paused_cases = ('paused_home_standard', 'paused_home_selected', 'paused_home_damaged', 'paused_downloads_mixed',
                     'paused_home_index', 'paused_home_index_selected', 'paused_home_index_incomplete',
                     'paused_home_index_ambiguous', 'paused_home_index_competing', 'paused_home_index_changed',
@@ -339,7 +340,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
             for width, height, dpi in ((600, 800, 167), (1264, 1680, 300)):
                 if not (offline_fallback_only or checkpoint_retry_only or catalog_selection_only or mixed_navigation_only
                         or paused_resume_only or duplicate_only or sidecar_only or retained_resume_only or dispatch_swap_only
-                        or shelf_cache_presence_only):
+                        or shelf_cache_presence_only or download_filter_only):
                     for entry in read_entries or READ_ENTRIES:
                         check_read_entry(runtime, candidate, server, width, height, dpi, entry)
                 server.cloud_chapter = None
@@ -440,7 +441,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
                         'detail_damage', 'downloads_choose', 'quick_choose', 'downloads_repair',
                         'downloads_repair_unwritable', 'downloads_missing_all', 'downloads_pending', 'downloads_discard',
                         'record_standard', 'select_standard_detail', 'select_standard_downloads', 'select_native_downloads',
-                        'select_removed_downloads', *standard_modes)
+                        'select_removed_downloads', *filter_modes, *standard_modes)
                     cases = ('record_retry', 'record_reconnect_retry', 'reopen_reconnect_retry', 'record_outage', 'reopen_outage') \
                         if checkpoint_retry_only else (*modes, *fallback_modes, *paused_modes, *retained_modes, 'switch')
                     if catalog_selection_only:
@@ -452,6 +453,8 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
                         cases = paused_modes
                     if retained_resume_only:
                         cases = retained_modes
+                    if download_filter_only:
+                        cases = ('record', 'record_standard', *filter_modes)
                     for mode in cases:
                         standard = mode.startswith('standard_')
                         fallback = mode in fallback_modes
@@ -521,6 +524,9 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
                     assert server.chapters == ['37', '38'] and server.valid and not server.leaked
         if read_entries:
             print('PASS: selected read entries at both screen sizes')
+            return
+        if download_filter_only:
+            print('PASS: tapping a mixed-format download under each filter opened the selected copy at its own page at both sizes')
             return
         if checkpoint_retry_only:
             print('PASS: installed E-Ink reader recovered offline positions after SQLite contention during reading and sleep at both sizes')
@@ -597,8 +603,9 @@ if __name__ == '__main__':
     modes.add_argument('--sidecar-only', action='store_true')
     modes.add_argument('--dispatch-swap-only', action='store_true')
     modes.add_argument('--shelf-cache-presence-only', action='store_true')
+    modes.add_argument('--download-filter-only', action='store_true')
     args=parser.parse_args()
     run(args.koreader.resolve(), args.read_entries_only, args.offline_fallback_only, args.checkpoint_retry_only,
         args.catalog_selection_only, args.mixed_navigation_only, args.paused_resume_only, args.candidate,
         args.duplicate_only, args.sidecar_only, args.read_entry, args.retained_resume_only, args.dispatch_swap_only,
-        args.shelf_cache_presence_only)
+        args.shelf_cache_presence_only, args.download_filter_only)
