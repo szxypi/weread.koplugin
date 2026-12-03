@@ -1,7 +1,7 @@
 -- Account-local, bounded snapshots of already displayed public reviews.
 local Data=require('weread.lib.native_book_reviews')
 local Protocol=require('weread.lib.protocol')
-local M={MAX_BOOKS=32,MAX_PAYLOAD=2*1024*1024,MAX_TOTAL=16*1024*1024};M.__index=M
+local M={MAX_BOOKS=32,MAX_PAYLOAD=2*1024*1024,MAX_TOTAL=16*1024*1024,MAX_MATCHES=100};M.__index=M
 local function integer(value,max)
     return type(value)=='number' and value>=0 and value<=max and value%1==0
 end
@@ -72,7 +72,7 @@ function M.extends(previous,current_page)
     end
     return true
 end
-function M:read(id)
+function M:read(id,expected_digest)
     local key=cache_key(id,self.mode)
     if not current(self) or not key then return nil end
     local db=self.library:openRead();if not db then return nil end
@@ -82,17 +82,18 @@ function M:read(id)
             ..self.table_name..' WHERE book_id=?')
         local row=stmt:bind(M.MAX_PAYLOAD,key):step()
         if not row or type(row[1])~='string' or not current(self) then return nil end
+        if expected_digest and require('weread.lib.crypto').sha256_hex(row[1])~=expected_digest then return nil end
         return M.validate(self.codec,self.codec:json_decode(row[1]),id,self.mode)
     end)
     if stmt then pcall(stmt.close,stmt) end;pcall(db.close,db)
     return ok and current(self) and result or nil
 end
 
-local function list_table(db, codec, table_name, gateway, books)
+local function visit_table(db, codec, table_name, gateway, visit)
     if not db:rowexec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='"..table_name.."'") then return end
     local stmt=db:prepare([[SELECT book_id, CASE WHEN length(CAST(payload AS BLOB))<=? THEN payload END FROM ]]
         ..table_name..' ORDER BY serial DESC LIMIT ?')
-    local ok,err=pcall(function()
+    local ok,visited=pcall(function()
         local row=stmt:bind(M.MAX_PAYLOAD,M.MAX_BOOKS):step()
         while row do
             local id,mode=row[1],nil
@@ -102,38 +103,32 @@ local function list_table(db, codec, table_name, gateway, books)
             if (not gateway or mode) and cache_key(id,mode) and type(row[2])=='string' then
                 local valid,snapshot=pcall(function() return M.validate(codec,codec:json_decode(row[2]),id,mode) end)
                 if valid and #snapshot.items>0 then
-                    local book=books[id] or {book_id=id,saved_at=0}
-                    if gateway then book.skill=true else book.native=true end
-                    book.saved_at=math.max(book.saved_at,snapshot.saved_at)
-                    books[id]=book
+                    if visit(snapshot,row[2])==false then return false end
                 end
             end
             row=stmt:step()
         end
+        return true
     end)
     stmt:close()
-    if not ok then error(err,0) end
+    if not ok then error(visited,0) end
+    return visited
 end
 
--- Keep payload validation and title lookups in the worker. Return only the
--- small catalog projection and resolve names from the same account database.
-function M.list_books(library,codec,account)
+local function visit_cached(library,codec,account,visit)
     if not account or library:accountKey()~=account then return nil end
     local db=library:openRead()
-    if not db then return library:accountKey()==account and {} or nil end
-    local books={}
+    if not db then return library:accountKey()==account and true or nil end
     local ok=pcall(function()
-        list_table(db,codec,'native_book_reviews',false,books)
-        list_table(db,codec,'gateway_book_reviews',true,books)
+        if visit_table(db,codec,'native_book_reviews',false,visit)~=false then
+            visit_table(db,codec,'gateway_book_reviews',true,visit)
+        end
     end)
     pcall(db.close,db)
-    if not ok or library:accountKey()~=account then return nil end
-    local result={}
-    for _,book in pairs(books) do result[#result+1]=book end
-    table.sort(result,function(a,b)
-        if a.saved_at==b.saved_at then return a.book_id<b.book_id end
-        return a.saved_at>b.saved_at
-    end)
+    return ok and library:accountKey()==account
+end
+
+local function add_titles(library,result)
     local valid_text=require('weread.lib.utf8_text').valid
     for first=1,#result,20 do
         local ids={}
@@ -143,7 +138,69 @@ function M.list_books(library,codec,account)
             if valid_text(titles[id],1024) then result[first+i-1].title=titles[id] end
         end
     end
+end
+
+-- Keep payload validation and title lookups in the worker. Return only the
+-- small catalog projection and resolve names from the same account database.
+function M.list_books(library,codec,account)
+    local books={}
+    local ok=visit_cached(library,codec,account,function(snapshot)
+        local id=snapshot.book_id
+        local book=books[id] or {book_id=id,saved_at=0}
+        if snapshot.mode then book.skill=true else book.native=true end
+        book.saved_at=math.max(book.saved_at,snapshot.saved_at)
+        books[id]=book
+    end)
+    if not ok then return nil end
+    local result={}
+    for _,book in pairs(books) do result[#result+1]=book end
+    table.sort(result,function(a,b)
+        if a.saved_at==b.saved_at then return a.book_id<b.book_id end
+        return a.saved_at>b.saved_at
+    end)
+    add_titles(library,result)
     return library:accountKey()==account and result or nil
+end
+
+local function preview(value,max_chars)
+    local head=Protocol.utf8_substr(value,max_chars)
+    return head:gsub('[%c]',' ')..(#head<#value and '…' or '')
+end
+
+-- Search only validated saved snapshots. The payload digest makes the result
+-- safe to open even when a Skill row has no stable review ID.
+function M.search(library,codec,account,query)
+    local Search=require('weread.lib.shelf_search')
+    local needle=Search.prepare(query)
+    if not needle then return nil end
+    local normalize=Search.cached_fold()
+    local items,seen={},{}
+    local limited=false
+    local ok=visit_cached(library,codec,account,function(snapshot,payload)
+        local source=(snapshot.mode and 'skill:' or 'native:')..snapshot.book_id
+        local source_ids=seen[source] or {}
+        seen[source]=source_ids
+        local digest
+        for index,row in ipairs(snapshot.items) do
+            local id=row.review_id
+            if not source_ids[id] and (Search.find(row.author,needle,normalize) or Search.find(row.content,needle,normalize)) then
+                if #items==M.MAX_MATCHES then limited=true;return false end
+                if id then source_ids[id]=true end
+                digest=digest or require('weread.lib.crypto').sha256_hex(payload)
+                items[#items+1]={book_id=snapshot.book_id,mode=snapshot.mode,review_id=id,
+                    index=index,digest=digest,author=preview(row.author,24),preview=preview(row.content,96)}
+            end
+        end
+    end)
+    if not ok then return nil end
+    add_titles(library,items)
+    return library:accountKey()==account and {items=items,limited=limited} or nil
+end
+
+function M.open_match(library,codec,account,match)
+    local snapshot=M:new(library,codec,account,match.mode):read(match.book_id,match.digest)
+    local review=snapshot and snapshot.items[match.index]
+    return review and review.review_id==match.review_id and review or nil
 end
 
 function M:write(id,page,now)

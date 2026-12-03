@@ -65,6 +65,7 @@ local function choose_source(host,owner,item)
             and menu:getPageNumber(index)==menu.page
     end
     if not index or menu._shelf_popup or not visible() then return end
+    Open.cancel(host,owner)
     close_reviews(host,owner)
     local function open(skill)
         if not visible() then return end
@@ -94,13 +95,20 @@ local function choose_source(host,owner,item)
 end
 
 local function search(host,owner)
-    if not owner.current() or owner.menu._shelf_popup or not owner.books or #owner.books==0 then return end
+    if not owner.current() or owner.menu._shelf_popup or host._cached_chapter_open
+        or not owner.books or #owner.books==0 then return end
     local dialog
-    local function submit(value)
+    local function submit(value,review_text)
         if not owner.current() or not Popup.current(owner.menu,dialog) then return end
         local query=Query.trim(value)
         if not Text.valid(query,1024,true) then host:showInfo(_('Search text is too long or invalid.'));return end
         local menu=owner.menu
+        if review_text then
+            if query=='' then return end
+            Popup.close(menu)
+            close_reviews(host,owner)
+            return require('weread.ui.saved_book_review_search').start(host,owner,query)
+        end
         if query==owner.query then Popup.close(menu);return end
         local ok,rows=pcall(make_rows,owner,query)
         if not ok then host:showInfo(_('Could not load saved book reviews.'));return end
@@ -123,6 +131,8 @@ local function search(host,owner)
             {text=_('Clear'),callback=function() submit('') end},
             {text=_('Search'),is_enter_default=true,callback=function() submit(dialog:getInputText()) end},
             {text=_('Cancel'),id='close',callback=function() if Popup.current(owner.menu,dialog) then Popup.close(owner.menu) end end},
+        },{
+            {text=_('Search saved review text or author'),callback=function() submit(dialog:getInputText(),true) end},
         }}}
     Popup.show(owner.menu,dialog,function(widget) host:showInputDialog(widget) end)
 end
@@ -136,7 +146,7 @@ function M.show(host)
     end
     host:closeWeReadUI()
     if host._weread_suspended or not host.settings:auth_scope_matches(scope) then return false end
-    local owner={query='',fold=Search.cached_fold(),visit=0}
+    local owner={query='',fold=Search.cached_fold(),visit=0,account=account}
     local source_current=PageScope.capture(host,host.shelf_view,nil,{allow_shelf_snapshot_change=true})
     owner.current=function()
         return host._saved_reviews==owner and not owner.menu._shelf_closed
@@ -154,6 +164,7 @@ function M.show(host)
         if widget.page~=page then
             owner.visit=owner.visit+1
             close_reviews(host,owner)
+            Open.cancel(host,owner)
             Popup.close(widget)
         end
         return goto_page(widget,page,...)

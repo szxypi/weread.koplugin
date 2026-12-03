@@ -58,7 +58,19 @@ if mode=='seed' then
             row.attachment_state='available'
             row.attachment_urls=table.concat({url,uncached_url},'\n')
         end
-        assert(Cache:new(library,client,library:accountKey(),tab):write(id,{items={row},limit=1,
+        local items={row}
+        if id=='42' or id=='CB_TEST42' then
+            items[2]={review_id='cross-book-reference',author='Ｃａｆｅ\204\129 访客',
+                content='Synthetic cross-book review '..label,rating=3,create_time=time-1,is_finish=false,idx=1}
+        elseif id=='43' then
+            items[2]={author='无编号作者',content='Unique row without review ID',rating=0,create_time=time-1,is_finish=false}
+        elseif id=='127' then
+            for n=1,101 do
+                items[#items+1]={review_id='bounded-'..n,author='',content='Bounded cache result '..n,
+                    create_time=time-n,rating=0,is_finish=false,idx=n}
+            end
+        end
+        assert(Cache:new(library,client,library:accountKey(),tab):write(id,{items=items,limit=#items,
             has_more=true,limited=false},saved_at))
     end
     switch(settings,other)
@@ -189,10 +201,80 @@ search_dialog().buttons[1][1].callback()
 assert(menu.page==2 and menu:getFirstVisibleItemIndex()==first,'clearing search lost the original page')
 focused=assert(menu:getFocusItem())
 assert(focused.entry.book.book_id==book_id,'clearing search lost the focused book')
+local function search_reviews(query)
+    local field=search_dialog()
+    field:setInputText(query)
+    local search_body=field.buttons[2][1]
+    assert(search_body.text==tr('Search saved review text or author'))
+    search_body.callback()
+end
+local function review_results(query)
+    search_reviews(query)
+    wait(function() return not host._cached_chapter_open end)
+    local output=assert(menu._shelf_popup)
+    assert(output.title==tr('Saved review search results'))
+    return output
+end
+local function open_review(output,index)
+    output:onMenuChoice(output.item_table[index])
+    wait(function() return not host._cached_chapter_open end)
+    return UI:getTopmostVisibleWidget()
+end
+local cross=review_results('café')
+assert(#cross.item_table==3 and cross.item_table[1].text:find('NATIVE CB',1,true)
+    and cross.item_table[2].text:find('NATIVE COPY',1,true)
+    and cross.item_table[3].text:find('RECOMMENDED',1,true),
+    'review search lost a book, crossed sources or repeated a Skill review')
+local opened=open_review(cross,1)
+assert(opened.text:find('Synthetic cross-book review NATIVE CB',1,true))
+opened:onClose()
+local db=assert(host.library_db:open())
+db:exec([[UPDATE native_book_reviews SET payload=replace(payload,'Synthetic cross-book review NATIVE COPY','CHANGED REVIEW') WHERE book_id='42']])
+db:close()
+assert(open_review(cross,2).text==tr('This saved review changed. Search again.'))
+UI:close(UI:getTopmostVisibleWidget())
+assert(menu._shelf_popup==cross and #cross.item_table==3,'changed review retired search results')
+cross:onClose()
+assert(menu.page==2 and menu:getFocusItem().idx==focused.idx)
+cross=review_results('without review ID')
+opened=open_review(cross,1)
+assert(opened.text:find('Unique row without review ID',1,true))
+opened:onClose()
+cross:onClose()
+cross=review_results('Recommended')
+opened=open_review(cross,1)
+assert(opened.text:find('RECOMMENDED',1,true))
+opened.buttons_table[2][1].callback()
+wait(function() return UI:getTopmostVisibleWidget()~=opened end)
+UI:close(UI:getTopmostVisibleWidget())
+opened.buttons_table[1][1].callback()
+wait(function() return host._native_review_replies_owner and host._native_review_replies_owner.view end)
+assert(host._native_review_replies_owner.view.result.items[1].content=='SAVED REPLY')
+host._native_review_replies_owner.view:onClose()
+opened:onClose()
+cross:onClose()
+cross=review_results('Bounded cache result')
+assert(#cross.item_table==100 and cross.subtitle==tr('Showing only the first 100 matching saved reviews.'))
+cross:onClose()
+search_reviews('OTHER')
+wait(function() return not host._cached_chapter_open end)
+assert(not menu._shelf_popup and UI:getTopmostVisibleWidget().text==tr('No matching saved reviews.'))
+UI:close(UI:getTopmostVisibleWidget())
+local real_search=Cache.search
+Cache.search=function(...) socket.sleep(.8);return real_search(...) end
+search_reviews('Bounded cache result')
+wait(function() return host.busy_message end)
+host.busy_message:onTapClose()
+assert(not host._cached_chapter_open and not menu._shelf_popup and menu.page==2)
+Cache.search=real_search
 menu:onMenuChoice(filtered)
 menu:onMenuChoice(menu.item_table[1])
 assert(not host._native_reviews_owner and not host._gateway_reviews_owner,'stale or hidden row opened')
+Cache.search=function(...) socket.sleep(.8);return real_search(...) end
+search_reviews('Bounded cache result')
 menu:onMenuSelect(focused.entry)
+assert(not host._cached_chapter_open,'selecting a visible book did not retire the old review search')
+Cache.search=real_search
 local restored=assert(host._native_reviews_owner)
 wait(function() return restored.view end)
 assert(restored.view.result.items[1].content=='CACHED REVIEW '..book_id)
@@ -296,7 +378,7 @@ wait(function() return gateway.view end)
 assert(gateway.view.mode=='latest' and gateway.view.result.items[1].content=='LATEST WITHOUT METADATA')
 gateway.view:onClose()
 
-local db=assert(host.library_db:open())
+db=assert(host.library_db:open())
 db:exec([[DELETE FROM gateway_book_reviews WHERE book_id='latest:43']])
 db:exec([[DELETE FROM gateway_book_reviews WHERE book_id='latest:42']])
 db:close()
@@ -326,10 +408,14 @@ assert(not host._native_reviews_owner and UI:getTopmostVisibleWidget().text==tr(
     'a removed Skill cache must not open a review list from another source')
 UI:close(UI:getTopmostVisibleWidget())
 retired_picker=source_picker(menu.item_table[1])
+UI:close(retired_picker)
+local stale_results=review_results('NATIVE CB')
 switch(host.settings,other)
 retired_picker.buttons[1][1].callback()
 retired_picker.buttons[2][1].callback()
 menu:onMenuChoice(menu.item_table[1])
+stale_results:onMenuChoice(stale_results.item_table[1])
+assert(not host._cached_chapter_open and UI:getTopmostVisibleWidget()==stale_results)
 assert(not host._native_reviews_owner and not host._gateway_reviews_owner)
 host:onWeReadAccountChanged()
 assert(not host._saved_reviews)
