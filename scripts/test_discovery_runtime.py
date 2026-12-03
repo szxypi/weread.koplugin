@@ -73,6 +73,7 @@ def main():
     parser.add_argument("--footnotes", action="store_true", help="Exercise native footnote rendering, taps and reader settings")
     parser.add_argument('--rich-footnotes', action='store_true', help='Exercise original media footnotes and return navigation')
     parser.add_argument('--chapter-link-scroll', action='store_true', help='Exercise standalone scroll viewport and suspend ownership')
+    parser.add_argument('--chapter-link-return', action='store_true', help='Reopen a linked EPUB in a fresh process and go back offline')
     parser.add_argument('--chapter-links', action='store_true', help='Exercise standalone chapter taps, downloads and cross-file history')
     parser.add_argument('--chapter-link-checkpoint', choices=('standard','selected'),
                         help='Set the paused download type in the chapter link fixture')
@@ -144,6 +145,8 @@ def main():
         parser.error('--offline-article-chooser uses a separate fixture')
     if args.chapter_link_scroll and (args.chapter_links or args.chapter_link_preflight or args.footnotes or args.rich_footnotes or args.reading_flow or args.cached_resume):
         parser.error('--chapter-link-scroll uses a separate fixture')
+    if args.chapter_link_return and not args.chapter_link_scroll:
+        parser.error('--chapter-link-return requires --chapter-link-scroll')
     if args.chapter_links and (args.chapter_link_preflight or args.footnotes or args.rich_footnotes or args.reading_flow or args.cached_resume):
         parser.error('--chapter-links uses a separate fixture')
     if (args.chapter_link_checkpoint or args.chapter_link_checkpoint_catalog_only or args.chapter_link_unweighted_combined
@@ -384,6 +387,8 @@ def main():
         fixture=root/'evidence/synthetic-roundtrip-input.json';fixture.write_text(json.dumps(private))
         environment['WEREAD_TEST_OWNER_ROUNDTRIP']=str(fixture)
     try:
+        if args.chapter_link_return:
+            environment['WEREAD_TEST_CHAPTER_LINK_RETURN'] = 'save'
         with (root / "evidence/runtime.log").open("w") as log:
             fixture = "book_reading_smoke.lua" if args.reading_flow else "discovery_smoke.lua"
             if guest_read:fixture='guest_login_read_smoke.lua'
@@ -428,6 +433,16 @@ def main():
                                         cwd=runtime, env=dict(environment, WEREAD_TEST_REOPEN_ARTICLE_RECENT="1"),
                                         stdout=log, stderr=subprocess.STDOUT, timeout=120)
                 assert not server.request_totals, 'the offline article chooser contacted the mock service'
+            if args.chapter_link_return and result.returncode == 0:
+                result = subprocess.run(['./luajit', str(REPO / 'spec/koreader' / fixture), *fixture_args],
+                    cwd=runtime, env=dict(environment, WEREAD_TEST_CHAPTER_LINK_RETURN='reopen'),
+                    stdout=log, stderr=subprocess.STDOUT, timeout=120)
+                assert not server.request_totals, 'chapter-link return contacted the mock service'
+                if result.returncode == 0:
+                    report = json.loads((root / 'evidence/chapter-link-return-result.json').read_text())
+                    assert report['result'] == 'PASS' and all(report.get(name) for name in (
+                        'fresh_process', 'exact_pixels', 'native_history_priority', 'invalidated_auth_refused',
+                        'missing_and_replaced_origin_refused', 'consumed'))
             if args.chapter_link_earlier and result.returncode==0:
                 before=server.request_totals.copy()
                 result=subprocess.run(['./luajit',str(REPO/'spec/koreader'/fixture),*fixture_args],cwd=runtime,

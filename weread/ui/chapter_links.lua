@@ -3,6 +3,7 @@
 local Task=require('weread.lib.chapter_link_worker')
 local History=require('weread.lib.chapter_link_history')
 local NativePosition=require('weread.lib.chapter_link_position')
+local Return=require('weread.lib.chapter_link_return')
 local Identity=require('weread.lib.book_file_identity')
 local Context=require('weread.lib.source_context')
 local BookLinks=require('weread.lib.book_link_paths')
@@ -267,6 +268,19 @@ local function frame(host,job,direction,index)
         combined=job.source_combined,
         location=NativePosition.capture(host.ui,job.from_xpointer),back=back,forward=forward}
 end
+local function remember_return(host,job,result,departing)
+    local arrival=describe_reader(host,job,result.native,result.combined)
+    local stamp=arrival and Open.active_file_stamp(host,arrival.path)
+    if not stamp or not Open.matches_opened_file(arrival.path,result.target_stamp)
+        or arrival.book_version~=job.book_version or job.book_version==0 then return end
+    local kind=job.snapshot.kind
+    Return.remember(host,job.auth,job.owner,{book_id=job.book_id,version=job.book_version,catalog=job.catalog,
+        catalog_kind=(kind=='native_sources' or kind=='download') and kind or 'regular',location=departing.location,
+        origin={path=departing.path,uid=departing.uid,file_id=departing.file_id,sha256=departing.sha256,
+            stamp=job.source_stamp,native=departing.native~=nil,combined=departing.combined},
+        arrival={path=arrival.path,uid=result.target_uid,file_id=arrival.file_id,sha256=result.target_sha256,
+            stamp=stamp,native=result.native~=nil,combined=result.combined}})
+end
 local function open(host,job,result,book)
     local earlier=job.snapshot.previous_version
     local standalone=not result.native and not result.combined
@@ -288,6 +302,14 @@ local function open(host,job,result,book)
     end
     job.source_sha256=result.source_sha256
     local departing=frame(host,job,job.direction,job.index)
+    local remember=not earlier and job.direction~='back' and job.book_version and job.book_version>0
+        and (job.native or job.book_version>=Identity.version(book.bookVersion)) and Open.active_file_stamp(host,job.path)
+    local consumed=job.return_snapshot
+    if not consumed and job.direction=='back' then
+        local raw=Return.read(host)
+        local saved=Return.load(host,job,raw)
+        if saved and saved.origin.path==result.target_path and saved.origin.file_id==result.target_file_id then consumed=raw end
+    end
     local sync=host.progress_sync
     if sync and not job.native then
         if not earlier and not (job.source_combined and job.source_combined.partial) then
@@ -307,6 +329,7 @@ local function open(host,job,result,book)
         if not valid or not next_host or next_host==host then return false end
         local target_book=checked_book(next_host,job,result)
         if not target_book then return false end
+        if job.saved_return and not Open.active_file_stamp(next_host,result.target_path) then return false end
         local doc=reader.document
         local point=job.destination and job.destination.location
         local xp=point and point.xpointer or result.anchor and '#_doc_fragment_0_ ' .. result.anchor
@@ -348,6 +371,8 @@ local function open(host,job,result,book)
         end
         if applied then
             History.restore(reader.link,job.destination,job.direction,departing,reader.link:getCurrentLocation())
+            if remember then remember_return(next_host,job,result,departing)
+            elseif consumed then Return.consume(next_host,job.auth,job.owner,consumed) end
         end
         if resume then
             local chapter=applied and resume.local_only and (not resume.preserve_only or resume.remember_partial_page) and {
@@ -569,6 +594,13 @@ local function link_input(job,book,chapters,uid,earlier)
         native_uri=job.native_uri,fragment_number=job.fragment_number,chapters=chapters,
         cached_chapters=book.cached_chapters or {},earlier_version=earlier}
 end
+local function valid_return_anchor(path,point)
+    -- Use an independent CRE document in the worker. A missing anchor must
+    -- not close the current ReaderUI or load the original book's sidecar.
+    local cre=require('document/credocument'):engineInit()
+    local document=cre.newDocView(600,800,0)
+    return document:loadDocument(path,false) and document:isXPointerInDocument(point.xpointer)
+end
 local function prepare_history(job,uid,archive,read_saved,read_combined,earlier)
     local target=job.destination
     local source,destination
@@ -581,6 +613,16 @@ local function prepare_history(job,uid,archive,read_saved,read_combined,earlier)
     if not source or not destination or destination.sha256~=target.sha256
         or earlier and (source.identity.book_version~=earlier or destination.identity.book_version~=earlier) then
         return {kind='unavailable'}
+    end
+    local saved=job.saved_return
+    if saved then
+        local arrival=saved.arrival
+        local linked=arrival.combined and read_combined(job.path,arrival.uid,job.file_id,
+            arrival.combined.render_path,arrival.combined) or not arrival.combined and source
+        if not linked or linked.sha256~=arrival.sha256 or source.identity.book_version~=saved.version
+            or destination.identity.book_version~=saved.version or not valid_return_anchor(target.path,target.location) then
+            return {kind='unavailable'}
+        end
     end
     return {kind='ready',source_sha256=source.sha256,target_uid=target.uid,target_path=target.path,
         target_file_id=target.file_id,target_sha256=destination.sha256,native=target.native,combined=destination.combined,
@@ -600,6 +642,17 @@ local function prepare_local(host,job)
         return {changed_catalog=true}
     end
     local function current() return host.settings:auth_scope_matches(job.auth) end
+    if job.saved_return then
+        local saved=job.saved_return
+        if not Open.matches_opened_file(destination.path,saved.origin.stamp)
+            or not job.native and book and saved.version<Identity.version(book.bookVersion) then return end
+        if saved.origin.native then
+            local native=require('weread.lib.native_direct_cache').identify(host.settings,job.auth.vid,destination.path,current)
+            if not native or native.book_id~=job.book_id or native.chapter_uid~=destination.uid
+                or native.file_id~=destination.file_id or native.book_version~=saved.version then return end
+            destination.native=native
+        end
+    end
     local catalog,chapters,digest,snapshot,native_copies
     local function use_native_catalog()
         if not job.native or not job.native.source_catalog_sha256 then return false end
@@ -742,6 +795,9 @@ local function prepare_local(host,job)
     end
     result.uid,result.catalog,result.snapshot=result.uid or uid,digest,snapshot
     result.target_stamp=result.target_stamp or stamps[result.target_path]
+    if job.saved_return and (Open.stamp(job.path)~=job.source_stamp or result.kind=='ready' and (
+        Open.stamp(result.target_path)~=result.target_stamp
+        or not Open.matches_opened_file(result.target_path,job.saved_return.origin.stamp))) then return end
     if not earlier and not destination and not job.tried_checkpoint and result.kind=='ready' and result.target_stamp
         and not result.native and not result.combined and result.target_path~=job.path then
         local candidate=require('weread.ui.checkpoint_reading').illustration_repair_candidate(
@@ -768,7 +824,7 @@ local function start(host,current)
     return current
 end
 local function start_check(host,current)
-    current.source_stamp=Open.stamp(current.path)
+    if not current.source_stamp then current.source_stamp=Open.stamp(current.path) end
     if current.combined then
         local member=Dom.member(host.ui.document,marker(host))
         if not member then return true end
@@ -781,8 +837,23 @@ local function start_check(host,current)
 end
 local function go_history(host,direction)
     local target,index=History.candidate(host.ui.link,direction)
-    if not target then return false end
+    -- A native location in the stack belongs to ReaderLink, even without
+    -- a cross-file marker. Consult the saved return only at the end of Back.
+    if not target and (direction~='back' or index>=1) then return false end
+    local raw=not target and Return.read(host)
+    if not target and not raw then return false end
     local current=describe_reader(host)
+    if not target then
+        local saved=Return.load(host,current,raw)
+        if not saved then return false end
+        local stamp=Open.active_file_stamp(host,current.path)
+        if not stamp or not Open.matches_opened_file(current.path,saved.arrival.stamp) then return false end
+        current.saved_return,current.return_snapshot,current.source_stamp=saved,raw,stamp
+        local origin=saved.origin
+        target={owner=current.owner,book_id=current.book_id,auth=current.auth,path=origin.path,uid=origin.uid,
+            file_id=origin.file_id,sha256=origin.sha256,combined=origin.combined,location=saved.location,
+            catalog=saved.catalog,snapshot=saved.catalog_kind~='regular' and {kind=saved.catalog_kind} or nil}
+    end
     if not current or target.owner~=current.owner or target.book_id~=current.book_id
         or not host.settings:auth_scope_matches(target.auth) then return true end
     current.direction,current.index,current.destination=direction,index,target

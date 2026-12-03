@@ -1,6 +1,7 @@
 -- Synthetic media notes in the actual plugin/CREngine/ReaderLink runtime.
 local repo, evidence = assert(arg[1]), assert(arg[2])
 local home = assert(os.getenv('KO_HOME'))
+local return_mode=os.getenv('WEREAD_TEST_CHAPTER_LINK_RETURN')
 require('setupkoenv')
 io.stdout:setvbuf('no')
 package.path = repo .. '/?.lua;' .. package.path
@@ -41,15 +42,25 @@ local notes=string.rep('<p>自写注释，图注前的合成文字。</p>',20)
     .. '<p id="note">合成图注 <a href="body.xhtml#ref">原文返回</a></p>'
     .. '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="60"><rect width="90" height="50" fill="black"/></svg>'
     .. string.rep('<p>图注后的合成文字。</p>',80)
-local path=Content.save_chapter_epub({},book,chapters[1],body,{},'',Identity.capture(book))
-local target_path=Content.save_chapter_epub({},book,chapters[2],notes,{},'',Identity.capture(book))
 local settings=require('weread.lib.settings'):new()
-book.cached_chapters={['1']=path,['2']=target_path};book.chapters=chapters
-settings:set('books',{['900001']=book})
-assert(Content.save_catalog_cache({json_encode=function(_self,value) return json.encode(value) end},settings,book,chapters))
-settings:set('sync',{pull_on_open=false,upload_on_close=false})
-local cache=settings:get('cache');cache.auto_prefetch_next_chapter=false;cache.show_annotations=false;settings:set('cache',cache)
-settings:flush()
+local path,target_path
+if return_mode=='reopen' then
+    local copies=assert(settings:get_book(book.bookId)).cached_chapters
+    path,target_path=assert(copies['1']),assert(copies['2'])
+else
+    path=Content.save_chapter_epub({},book,chapters[1],body,{},'',Identity.capture(book))
+    target_path=Content.save_chapter_epub({},book,chapters[2],notes,{},'',Identity.capture(book))
+    book.cached_chapters={['1']=path,['2']=target_path};book.chapters=chapters
+    settings:set('books',{['900001']=book})
+    assert(Content.save_catalog_cache({json_encode=function(_self,value) return json.encode(value) end},settings,book,chapters))
+    settings:set('sync',{pull_on_open=false,upload_on_close=false})
+    local cache=settings:get('cache');cache.auto_prefetch_next_chapter=false;cache.show_annotations=false;settings:set('cache',cache)
+    settings:flush()
+end
+if return_mode then
+    require('ui/network/manager').isConnected=function() return false end
+    require('weread.lib.client').request=function() error('unexpected network access during offline return') end
+end
 local reader,source_point,target_point
 local closed_host,closed_worker
 local receipts={}
@@ -179,6 +190,56 @@ end,function()
     UIManager:forceRePaint();Screen:shot(evidence .. '/chapter-scroll-reflow.png')
     reader:onClose();reader=nil
 end}
+if return_mode=='save' then
+    steps={steps[1],steps[2],function()
+        if not arrived(target_path) then return false end
+        assert(reader.rolling.xpointer=='#_doc_fragment_0_ note')
+        write('chapter-link-return-origin.json',source_point)
+        reader:onClose(false)
+    end}
+elseif return_mode=='reopen' then
+    steps={function()
+        local saved=assert(io.open(evidence .. '/chapter-link-return-origin.json','rb'))
+        source_point=json.decode(saved:read('*a'));assert(saved:close())
+        ReaderUI:showReader(target_path)
+    end,function()
+        if not arrived(target_path) then return false end
+        assert(#reader.link.location_stack==0,'fresh reader unexpectedly retained native history')
+        local near=reader.document:getPosFromXPointer('#_doc_fragment_0_ note')
+        scroll(near-40);reader.link:addCurrentLocationToStack()
+        local local_xpointer=reader.rolling.xpointer
+        scroll(near+120);assert(reader.link:onGoBackLink(true))
+        assert(arrived(target_path) and reader.rolling.xpointer==local_xpointer,'native Back lost priority')
+        local reader_settings=reader.weread.settings
+        local epoch=reader_settings:get('auth_epoch',0)
+        reader_settings:set('auth_epoch',epoch+1);reader_settings:flush()
+        reader.link:onGoBackLink(true)
+        assert(arrived(target_path),'the old account authorization opened the saved return')
+        reader_settings:set('auth_epoch',epoch);reader_settings:flush()
+        assert(os.rename(path,path..'.unavailable'))
+        assert(reader.link:onGoBackLink(true),'missing origin was not checked')
+    end,function()
+        if not arrived(target_path) then return false end
+        local source=assert(io.open(path..'.unavailable','rb'))
+        local copy=assert(io.open(path,'wb'));assert(copy:write(source:read('*a')))
+        assert(source:close());assert(copy:close())
+        assert(reader.link:onGoBackLink(true),'replacement origin was not checked')
+    end,function()
+        if not arrived(target_path) then return false end
+        assert(os.rename(path..'.unavailable',path))
+        assert(reader.link:onGoBackLink(true),'fresh process lost the verified cross-file return')
+    end,function()
+        if not arrived(path) then return false end
+        local actual=snapshot();assert(actual.mode=='scroll' and actual.pos==source_point.pos
+            and actual.xpointer==source_point.xpointer,'fresh process lost the original text or pixel')
+        assert(not reader.weread.progress_sync.verified,'restoring offline Back granted cloud verification')
+        assert(not require('weread.lib.chapter_link_return').read(reader.weread),'successful Back left an old return behind')
+        write('chapter-link-return-result.json',{result='PASS',fresh_process=true,exact_pixels=true,
+            native_history_priority=true,invalidated_auth_refused=true,missing_and_replaced_origin_refused=true,
+            consumed=true,offline_requests=0})
+        reader:onClose(false)
+    end}
+end
 local failure,index,started=nil,1,os.time()
 local function advance()
     if not steps[index] then UIManager:quit();return end
@@ -190,6 +251,7 @@ local function advance()
 end
 advance();UIManager:run();assert(not failure,failure)
 assert(index>#steps,'scroll fixture stopped early')
+if return_mode then return end
 receipts.result='PASS';receipts.synthetic_only=true;receipts.real_account_requests=0
 write('chapter-scroll-result.json',receipts)
 print('PASS: standalone scroll exact Back/Forward')

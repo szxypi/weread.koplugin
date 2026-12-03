@@ -89,8 +89,11 @@ KO2 尺寸追加 `--width 1264 --height 1680 --dpi 300`。
 这些门槛已接入：`chapter_links` 在本实例的链接处理器上安装可撤销包装，只接管未解析的
 单章本书链接；外部网址、本文件已存在目标和整书链接沿用既有处理。后续第三方处理器不会被拆掉。
 后台错误、目标版本冲突和返回文件变化均保留当前文件；失败的返回不会消费历史，可在文件恢复后重试。
-历史仅保存在内存，最多保留 64 个跨文件帧和每方向最近 256 项本地位置，不写入设置。
-账号／授权代次变化后的旧历史不能跨文件打开。关闭阅读器后不持久恢复这份历史。
+阅读期间最多在内存保留 64 个跨文件帧和每方向最近 256 项本地位置。
+最近一次已验证的跨文件跳转还在账号的本地资料库保留一个返回位置。关闭或重启 KOReader 后，
+离线重开同一个目标 EPUB，可以用原生「返回」回到原文。本文件内的原生返回历史优先，成功回到原文后会清除这条记录。
+恢复前核对账号、授权代次、书籍版本、目录、两份归档和原文位置。源文件缺失或替换时留在当前页，
+恢复原文件后可以重试。这项恢复仅用于版本明确的当前文件，保留的旧版仍可使用阅读期间的内存历史。
 
 离线时由后台读取目录和 EPUB。界面按目录文件标识或 SQLite 修订号确认结果，
 并核对当前视口、账号及目标包。前进和后退可复用未变化的目录快照。目录刷新时，后台重新比对
@@ -138,11 +141,11 @@ xvfb-run -a python3 scripts/test_discovery_runtime.py --chapter-links \
 
 初始实现仅保存原生文字 XPath。600×800 实测中，返回 XPath 相同，但视口由原先的
 587 像素回到 561 像素，丢失行内的 26 像素滚动偏移。
-现在在内存历史帧中同时保留原生位置和排版快照；书籍／章节及归档摘要先按原流程核对，
+返回位置中同时保留原生位置和排版快照。书籍、章节及归档摘要先按原流程核对，
 新阅读器再比较排版摘要、正文高度、页数、屏幕尺寸、显示模式和页脚布局。
 只有这些值一致时才恢复旧像素位置，原生文字定位后的排版也会再核对一次。
 未知排版、字号／屏幕／页脚变化或原生滚动边界改变时，回到已经验证的文字位置。
-不向设置文件写入这份历史，也不因此增加云端同步权限。
+恢复返回位置沿用本地导航的进度规则和云端同步权限。
 
 精确滚动恢复时省略可选的原生链接位置标记，避免它显示在像素修正前的屏幕坐标。
 普通翻页模式和排版变化后的文字定位保留既有标记行为。
@@ -157,6 +160,8 @@ xvfb-run -a python3 scripts/test_discovery_runtime.py --chapter-links \
 luajit spec/chapter_link_position_spec.lua
 xvfb-run -a python3 scripts/test_discovery_runtime.py --chapter-link-scroll \
   --koreader /path/to/runtime --run-dir /path/to/new-scroll-directory
+xvfb-run -a python3 scripts/test_discovery_runtime.py --chapter-link-scroll --chapter-link-return \
+  --koreader /path/to/runtime --run-dir /path/to/new-return-directory
 ```
 
 结果见[滚动与生命周期验证报告](validation-assets/2026-11-12/chapter-link-scroll.json)，
