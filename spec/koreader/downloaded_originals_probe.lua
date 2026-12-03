@@ -320,3 +320,70 @@ assert(reader.document:getCurrentPage()==3 and Original.resolve(reader.weread,id
 assert(count==requests(),'recovering a moved original made a network request')
 reader:onClose()
 print('PASS: offline native chooser relinked the moved original and restored page 3; verified wrong-file and destination-state protection; no requests')
+
+local portable_dir=os.getenv('WEREAD_PORTABLE_ORIGINAL_DIR')
+if portable_dir then
+    local fs=require('libs/libkoreader-lfs')
+    local foreign=portable_dir..'/CopiedOriginal.epub'
+    local wrong=portable_dir..'/WrongOriginal.epub'
+    local local_digest=assert(Original.snapshot(host,id).content_sha256)
+    local function copy_file(source,destination,alter)
+        local from=assert(io.open(source,'rb'));local to=assert(io.open(destination,'wb'))
+        if alter then
+            local first=assert(from:read(1))
+            assert(to:write(string.char((first:byte()+1)%256)))
+        end
+        while true do
+            local chunk=from:read(65536)
+            if not chunk then break end
+            assert(to:write(chunk))
+        end
+        assert(from:close());assert(to:close())
+    end
+    copy_file(path,foreign)
+    copy_file(path,wrong,true)
+    local before,after=fs.attributes(path),fs.attributes(foreign)
+    assert(before.size==after.size and (before.ino~=after.ino or before.dev~=after.dev))
+    assert(fs.attributes(wrong).size==after.size and os.remove(path))
+    chooser=find_moved();chooser:changeToPath(portable_dir)
+    original_show_info,info=host.showInfo,nil
+    host.showInfo=function(_,message) info=message end
+    choose(chooser,wrong)
+    pump(function() return info~=nil end,'same-size copy with changed bytes did not get a refusal')
+    host.showInfo=original_show_info
+    assert(info==tr('The selected file could not be verified as the moved original.')
+        and Original.snapshot(host,id).path==path,'changed bytes updated the association')
+    chooser=find_moved();chooser:changeToPath(portable_dir)
+    choose(chooser,foreign)
+    pump(function() return Reader.instance and Reader.instance.weread and Reader.instance.document.file==foreign end,
+        'portable relocation did not open the verified copy')
+    reader=Reader.instance
+    local portable_record=assert(Original.snapshot(reader.weread,id))
+    assert(reader.document:getCurrentPage()==3 and portable_record.path==foreign and portable_record.content_sha256==local_digest
+        and not reader.weread:detectWeReadBook(),'portable relocation lost its verified digest or local reading position')
+    reader.rolling:onGotoPage(4)
+    assert(reader.document:getCurrentPage()==4)
+    reader:onClose()
+    if not FM.instance then FM:showFiles(home) end
+    host=assert(FM.instance.weread)
+    host.isNetworkConnected=function() return false end
+    host.isNetworkOnline=host.isNetworkConnected
+    host:openFile(foreign)
+    pump(function() return Reader.instance and Reader.instance.weread and Reader.instance.document.file==foreign end,
+        'the portable copy could not reopen in the native reader')
+    reader=Reader.instance
+    assert(reader.document:getCurrentPage()==4 and reader.weread._personal_original_local_only==foreign
+        and not reader.weread:detectWeReadBook(),'reopen lost the portable association or its independently saved page')
+    reader:onClose()
+    copy_file(foreign,path)
+    assert(os.remove(foreign))
+    chooser=find_moved();chooser:changeToPath(home)
+    choose(chooser,path)
+    pump(function() return Reader.instance and Reader.instance.weread and Reader.instance.document.file==path end,
+        'relinking the copied original to its initial location failed')
+    reader=Reader.instance
+    assert(reader.document:getCurrentPage()==3 and Original.resolve(reader.weread,id)==path)
+    assert(count==requests(),'portable relocation made a network request')
+    reader:onClose()
+    print('PASS: offline native chooser verified a portable copy after device/inode change; same-size changed bytes rejected; pages 3 and 4 kept; no requests; different device='..tostring(before.dev~=after.dev))
+end

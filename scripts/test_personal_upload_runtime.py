@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Packaged KOReader personal upload against a fail-closed synthetic server."""
-import argparse,hashlib,os,shutil,subprocess,threading
+import argparse,hashlib,os,shutil,subprocess,tempfile,threading
 from pathlib import Path
 from mock_weread import MockServer,prepare
 from synthetic_format_trial import build as build_format
@@ -63,8 +63,14 @@ def main():
             assert confirmed==pending|{('/shelf/sync',''):pending[('/shelf/sync','')]+1}, 'verification dispatched a request beyond the single shelf GET'
 
             probe(smoke,60,WEREAD_REOPEN_PERSONAL_ORIGINAL='1')
-            probe('downloaded_originals_probe.lua',120,
-                WEREAD_MOVED_ORIGINAL_SYNTHETIC_SHOT='0' if a.original_epub else '1')
+            portable_parent=original.parent
+            if not a.original_epub:
+                for parent in (Path('/dev/shm'),Path('/tmp')):
+                    if parent.is_dir() and parent.stat().st_dev!=portable_parent.stat().st_dev:
+                        portable_parent=parent;break
+            with tempfile.TemporaryDirectory(prefix='weread-portable-original-',dir=portable_parent) as portable:
+                probe('downloaded_originals_probe.lua',120,WEREAD_PORTABLE_ORIGINAL_DIR=portable,
+                    WEREAD_MOVED_ORIGINAL_SYNTHETIC_SHOT='0' if a.original_epub else '1')
             baseline=requests()
             for extension,body in formats.items():
                 probe(smoke,60,WEREAD_LINKED_ORIGINAL_FORMAT=extension)

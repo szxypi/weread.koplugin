@@ -49,10 +49,12 @@ local function open_local_original(host,format,reopen)
         chooser:onMenuHold({path=path});assert(chooser.button_dialog).buttons[1][2].callback()
         pump(function() return host._personal_original_attach and host._personal_original_attach.dialog end)
         host._personal_original_attach.dialog.ok_callback()
+        pump(function() return not host._personal_original_attach end)
         local info=UI:getTopmostVisibleWidget()
         if info and info.text then UI:close(info) end
     end
     assert(original.resolve(host,id)==path,'linked local original was not saved')
+    assert(#assert(original.snapshot(host,id).content_sha256)==64,'manual association did not retain a complete digest')
     if format~='epub' then
         local foreign_settings=setmetatable({}, {__index=host.settings})
         function foreign_settings:get(name,default)
@@ -216,6 +218,7 @@ local manual=manual_confirm();assert(manual.text:find('无法核实',1,true) and
 UI:forceRePaint();Device.screen:shot(evidence..'/original-pdf-manual-confirm.png');manual.cancel_callback()
 assert(not original.resolve(plugin,'CB_previous'),'cancelled manual selection created a link')
 manual=manual_confirm();manual.ok_callback()
+pump(function() return not plugin._personal_original_attach end)
 assert(original.resolve(plugin,'CB_previous')==path,'confirmed manual selection was not saved')
 local previous_record=assert(original.snapshot(plugin,'CB_previous'));local changed_record={path=path,identity={mode='file',dev=1,ino=1,size=1,modification=1,change=1}}
 local record_key='personal_original_pdf:CB_previous'

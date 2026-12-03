@@ -137,6 +137,7 @@ if not reopen then
     pump(function() return host._personal_original_attach and host._personal_original_attach.dialog end,
         'the chooser rejected a readable original')
     host._personal_original_attach.dialog.ok_callback()
+    pump(function() return not host._personal_original_attach end,'the original verification did not finish')
     local notice=UI:getTopmostVisibleWidget()
     if notice and notice.text then UI:close(notice) end
     detail_action('Read original file (local only, no cloud sync)')()

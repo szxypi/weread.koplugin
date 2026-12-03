@@ -1,5 +1,6 @@
 package.path='./?.lua;'..package.path
 local files,account,profiles,fail_save,drop_save,changed,access_touched
+local fingerprints,scans={},0
 local supported={epub=true,pdf=true,mobi=true,txt=true,azw3=true}
 package.preload['weread.lib.personal_upload']=function() return {
     accepts_name=function(name) return type(name)=='string' and supported[name:lower():match('%.(%w+)$')]==true end,
@@ -18,6 +19,9 @@ package.preload['weread.lib.personal_upload']=function() return {
     matches=function(input)
         local file=files[input.path]
         return file and file.identity.ino==input.identity.ino and file.identity.change==input.identity.change and not changed or false
+    end,
+    fingerprint=function(input,current)
+        assert(current());scans=scans+1;return fingerprints[input.path]
     end,
 } end
 package.preload['weread.lib.read_access']=function() return {display_book_id=function(id) return type(id)=='string' and id:match('^CB_%w+$') and id or nil end} end
@@ -153,12 +157,41 @@ expect(not M.relocation_candidate(host,'CB_move',old,copy.path),'cross-device fi
 copy.identity.dev=3
 copy.identity.modification=105
 expect(not M.relocation_candidate(host,'CB_move',old,copy.path),'edited file was accepted')
-expect(M.relocation_candidate(host,'CB_move',old,path)==target,'same file at its new path was rejected')
-expect(not M.relocate(host,'CB_move',old,target,'two'),'a different account could change the association')
+local proof=assert(M.relocation_candidate(host,'CB_move',old,path))
+expect(not M.relocate(host,'CB_move',old,path,proof,'two'),'a different account could change the association')
 fail_save=true
-expect(not M.relocate(host,'CB_move',old,target,'one') and M.snapshot(host,'CB_move')==old,
+expect(not M.relocate(host,'CB_move',old,path,proof,'one') and M.snapshot(host,'CB_move')==old,
     'failed compare-and-set changed the prior association')
 fail_save=false
-expect(M.relocate(host,'CB_move',old,target,'one') and M.resolve(host,'CB_move')==path,'verified move was not reopened')
-expect(not M.relocate(host,'CB_move',old,target,'one'),'retired list row overwrote the association')
+expect(M.relocate(host,'CB_move',old,path,proof,'one') and M.resolve(host,'CB_move')==path,'verified move was not reopened')
+expect(not M.relocate(host,'CB_move',old,path,proof,'one'),'retired list row overwrote the association')
+
+host,input=fixture()
+local sha256=string.rep('a',64)
+expect(M.remember(host,'CB_portable',input,sha256,false),'new association did not store its digest')
+old=M.snapshot(host,'CB_portable')
+expect(old.content_sha256==sha256 and M.resolve(host,'CB_portable')==input.path and scans==0,
+    'routine resolution read the complete file or lost its stored digest')
+expect(not M.remember(host,'CB_portable',input,sha256,false),'a delayed association overwrote a newly stored entry')
+path='/storage/portable.pdf'
+target={path=path,name='portable.pdf',identity={mode='file',dev=17,ino=819,size=10,modification=200,change=200}}
+files[path]=target;fingerprints[path]=sha256
+local function locate() return M.relocation_candidate(host,'CB_portable',old,path,function() return true end) end
+expect(not locate() and scans==0,'a recorded original still at its saved path was treated as missing')
+files[input.path]=nil
+fingerprints[path]=string.rep('b',64)
+expect(not locate() and scans==1,'a different complete digest was accepted')
+fingerprints[path]=sha256
+proof=assert(locate())
+target.identity.change=201
+expect(not M.relocate(host,'CB_portable',old,path,proof,'one') and scans==2,'changed destination was accepted after verification')
+proof=assert(locate())
+expect(M.relocate(host,'CB_portable',old,path,proof,'one') and M.resolve(host,'CB_portable')==path and scans==3,
+    'identical file on a different device did not relink or hashed again on the UI thread')
+old=M.snapshot(host,'CB_portable')
+files[path]={path=path,name='portable.pdf',identity={mode='file',dev=18,ino=815,size=10,modification=200,change=201}}
+expect(not M.resolve(host,'CB_portable'),'remounted path retained an unverified identity')
+proof=assert(locate())
+expect(M.relocate(host,'CB_portable',old,path,proof,'one') and M.resolve(host,'CB_portable')==path and scans==4,
+    'deliberate recovery at the same pathname after a remount did not work')
 print('PASS: local original association ('..checks..' checks)')

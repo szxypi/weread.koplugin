@@ -88,9 +88,15 @@ local function fixture()
 end
 fixture();local result=state.run()
 expect(result.kind=='confirmed' and result.put_attempted and result.notify_attempted and state.requests==1 and state.notifies==1,'verified upload failed')
+expect(result.source_sha256=='abcdefgh','confirmed upload did not return the exact uploaded content digest')
 local receipt=state.receipt
 expect(receipt.book_id=='CB_synthetic42' and #receipt.before_members_digest==64 and #receipt.protected_digest==64,
     'accepted new book identity was not retained')
+local file=fixture()
+expect(Task.fingerprint(file,function() return true end)=='abcdefgh','local file digest did not cover all bytes')
+local checking=0
+expect(not Task.fingerprint(file,function() checking=checking+1;return checking<=2 end),
+    'cancelled digest check returned a reusable fingerprint')
 fixture();state.mutate=true;result=state.run()
 expect(result.kind=='unconfirmed' and result.put_attempted and not result.notify_attempted and state.notifies==0,'changed file reached notify')
 fixture();state.skip_source=true;result=state.run()

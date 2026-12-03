@@ -277,7 +277,8 @@ local ok,reason=pcall(function()
         assert(manual_dialog.text:find(tr('The plugin cannot verify that its contents match.'),1,true)
             or manual_dialog.text:find('无法核实',1,true));report.manual_confirmation=true
         manual_dialog.cancel_callback();assert(not original.resolve(plugin,id));report.manual_cancel_safe=true
-        manual_dialog=choose_local();manual_dialog.ok_callback();assert(original.resolve(plugin,id)==path);report.manual_linked=true
+        manual_dialog=choose_local();manual_dialog.ok_callback();pump(function() return not plugin._personal_original_attach end)
+        assert(original.resolve(plugin,id)==path);report.manual_linked=true
         local info=UI:getTopmostVisibleWidget();if info and info~=FM.instance and info.text then UI:close(info) end
         detail=assert(plugin._book_detail_view);local unlink
         for _i,action in ipairs(detail.data.actions or {}) do
@@ -292,7 +293,8 @@ local ok,reason=pcall(function()
         for _i,action in ipairs(detail.data.actions or {}) do
             if action.text==tr('Choose or change local original') then attach=action;break end
         end
-        assert(attach);manual_dialog=choose_local();manual_dialog.ok_callback();assert(original.resolve(plugin,id)==path)
+        assert(attach);manual_dialog=choose_local();manual_dialog.ok_callback();pump(function() return not plugin._personal_original_attach end)
+        assert(original.resolve(plugin,id)==path)
         info=UI:getTopmostVisibleWidget();if info and info~=FM.instance and info.text then UI:close(info) end
         detail=assert(plugin._book_detail_view);local open
         for _i,action in ipairs(detail.data.actions or {}) do

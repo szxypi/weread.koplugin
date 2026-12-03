@@ -10,7 +10,7 @@ local T=require('ffi/util').template
 local M={}
 local function current(host,ctx)
     return host._personal_original_attach==ctx and host._book_detail_view==ctx.view
-        and host.library_db and host.library_db:accountKey()==ctx.account
+        and not host._weread_suspended and host.library_db==ctx.library and ctx.library:accountKey()==ctx.account
         and host._reader_session_gen==ctx.session and (host.discovery_epoch or 0)==ctx.epoch
         and (host.ui and host.ui.document)==ctx.document
         and (host.ui and host.ui.document and host.ui.document.file)==ctx.file
@@ -18,6 +18,7 @@ end
 function M.cancel(host)
     local ctx=host._personal_original_attach;host._personal_original_attach=nil
     if not ctx then return end
+    CachedOpen.cancel(host,ctx)
     if ctx.dialog then UI:close(ctx.dialog);ctx.dialog=nil end
     if ctx.chooser then UI:close(ctx.chooser);ctx.chooser=nil end
 end
@@ -26,7 +27,7 @@ function M.forget(host,book,view,expected)
     local id=book and (book.book_id or book.bookId)
     local account=host.library_db and host.library_db:accountKey()
     if type(id)~='string' or not account or type(expected)~='table' or host._book_detail_view~=view then return false end
-    local ctx={account=account,session=host._reader_session_gen,epoch=host.discovery_epoch or 0,
+    local ctx={account=account,library=host.library_db,session=host._reader_session_gen,epoch=host.discovery_epoch or 0,
         document=host.ui and host.ui.document,file=host.ui and host.ui.document and host.ui.document.file,view=view}
     host._personal_original_attach=ctx
     local dialog
@@ -43,13 +44,33 @@ function M.forget(host,book,view,expected)
         end}
     ctx.dialog=dialog;UI:show(dialog);return true
 end
+local function check_and_link(host,ctx,book,id,input)
+    local view=ctx.view
+    local previous=Original.snapshot(host,id) or false
+    local dialog=ctx.dialog;ctx.dialog=nil;UI:close(dialog)
+    local function linking() return current(host,ctx) end
+    CachedOpen.start(host,ctx,linking,function()
+        return {sha256=Model.fingerprint(input,linking)}
+    end,function(proof)
+        local saved,linked=false,false
+        if type(proof)=='table' and type(proof.sha256)=='string' then
+            saved,linked=pcall(Original.remember,host,id,input,proof.sha256,previous)
+        end
+        M.cancel(host)
+        if saved and linked then
+            UI:close(view);if host._book_detail_view==view then host._book_detail_view=nil end
+            host:showBookMenu(book);host:showInfo(_('Local original linked. Its reading position will not sync to WeRead.'))
+        else host:showInfo(_('Could not link this local file.')) end
+    end,{max_bytes=65536,timeout=1800,message=_('Checking linked local original…'),
+        on_cancel=function() if host._personal_original_attach==ctx then M.cancel(host) end end})
+end
 function M.start(host,book,view)
     M.cancel(host)
     local id=book and (book.book_id or book.bookId)
     local account=host.library_db and host.library_db:accountKey()
     if type(id)~='string' or not id:match('^CB_[A-Za-z0-9]+$') or not account
         or host._book_detail_view~=view then return false end
-    local ctx={account=account,session=host._reader_session_gen,epoch=host.discovery_epoch or 0,
+    local ctx={account=account,library=host.library_db,session=host._reader_session_gen,epoch=host.discovery_epoch or 0,
         document=host.ui and host.ui.document,file=host.ui and host.ui.document and host.ui.document.file,view=view};host._personal_original_attach=ctx
     local root=host.ui and host.ui.file_chooser and host.ui.file_chooser.path
         or G_reader_settings and G_reader_settings:readSetting('home_dir') or '/'
@@ -70,12 +91,7 @@ function M.start(host,book,view)
                     ok_text=_('Use local original'),cancel_callback=function() if current(host,ctx) then M.cancel(host) end end,
                     ok_callback=function()
                         if not current(host,ctx) or ctx.dialog~=dialog then return end
-                        local saved,linked=pcall(Original.remember,host,id,input)
-                        M.cancel(host)
-                        if saved and linked then
-                            UI:close(view);if host._book_detail_view==view then host._book_detail_view=nil end
-                            host:showBookMenu(book);host:showInfo(_('Local original linked. Its reading position will not sync to WeRead.'))
-                        else host:showInfo(_('Could not link this local file.')) end
+                        check_and_link(host,ctx,book,id,input)
                     end}
                 ctx.dialog=dialog;UI:show(dialog)
             end)

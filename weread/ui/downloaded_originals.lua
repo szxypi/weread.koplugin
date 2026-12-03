@@ -29,14 +29,15 @@ function M.open(host,view,current)
     local function idle()
         return ready() and not host.busy_message and not host._cached_chapter_open
     end
-    local function work(task,done)
+    local function work(task,done,checking)
         local source=menu
         local page,items=source and source.page,source and source.item_table
         local function current_page()
             return ready() and menu==source and (not source or source.page==page and source.item_table==items)
         end
         return Open.start(host,source or view,current_page,task,done,{shelf_owner=view,
-            message=_('Loading downloaded books…'),max_bytes=1024*1024})
+            message=_(checking and 'Checking linked local original…' or 'Loading downloaded books…'),
+            timeout=checking and 1800 or nil,max_bytes=1024*1024})
     end
     local function find_moved(entry)
         local id,record=entry.book_id,entry.record
@@ -58,20 +59,20 @@ function M.open(host,view,current)
                 UI:nextTick(function()
                     if not same_page() or not idle() then return end
                     work(function()
-                        local input=Original.relocation_candidate(host,id,record,path)
-                        if not input then return {} end
+                        local verified=Original.relocation_candidate(host,id,record,path,same_page)
+                        if not verified then return {} end
                         local checked,position=pcall(require('weread.lib.personal_original_position').capture,
                             record.path,path,id,account)
-                        return {input=input,position=checked and position or nil}
+                        return {verified=verified,position=checked and position or nil}
                     end,function(proof)
-                        if type(proof)~='table' or type(proof.input)~='table' then
+                        if type(proof)~='table' or type(proof.verified)~='table' then
                             host:showInfo(_('The selected file could not be verified as the moved original.'));return
                         end
-                        if Original.relocate(host,id,record,proof.input,account) then
+                        if Original.relocate(host,id,record,path,proof.verified,account) then
                             return Original.open(host,path,id,proof.position)
                         end
                         host:showInfo(_('The local file association changed or could not be updated.'))
-                    end)
+                    end,true)
                 end)
             end}
         return Popup.show(menu,chooser)

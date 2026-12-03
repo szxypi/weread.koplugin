@@ -64,6 +64,14 @@ local function digest(file,expected,current)
     if size~=expected or not current() then fail('changed') end
     return update()
 end
+function M.fingerprint(input,current)
+    if not current() then return nil end
+    local opened,file=pcall(M.open_file,input)
+    if not opened or not file then return nil end
+    local ok,value=pcall(digest,file,input.size,current)
+    local closed=pcall(file.close,file)
+    if ok and closed and M.matches(input) then return value end
+end
 local function empty_object(client)
     local decoded,value=pcall(client.json_decode,client,'{}')
     local encoded,wire=pcall(client.json_encode,client,value)
@@ -146,7 +154,7 @@ function M.run(client,settings,selected,input,journal,record,guard)
             if not current() then fail('changed') end
             local observation=M.observation(after,receipt)
             if observation=='confirmed' then
-                out.kind='confirmed';out.book_id=id;out.snapshot=after;return
+                out.kind='confirmed';out.book_id=id;out.snapshot=after;out.source_sha256=source_hash;return
             end
             if observation~='not_found' then fail('changed') end
         end

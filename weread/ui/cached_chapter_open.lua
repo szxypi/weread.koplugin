@@ -57,7 +57,8 @@ function M.start(host,owner,current,task,done,options)
     end
     local ok,worker=pcall(function()
         return require('weread.lib.memory_worker'):new{
-            scheduler=UI,codec=host.client,max_bytes=options and options.max_bytes or 8*1024*1024,fast_start=true,
+            scheduler=UI,codec=host.client,max_bytes=options and options.max_bytes or 8*1024*1024,
+            timeout=options and options.timeout,fast_start=true,
         }
     end)
     if not ok or not worker then return finish(nil) end

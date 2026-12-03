@@ -72,21 +72,30 @@ local function matches(input)
     local ok,value=pcall(Model.matches,input)
     return ok and value==true
 end
-function M.remember(host,id,input)
+local function valid_sha256(value)
+    return type(value)=='string' and #value==64 and value:match('^[0-9a-f]+$')~=nil
+end
+function M.remember(host,id,input,sha256,expected)
     local name=key(id);local account=owner(host)
     if not name or not account or type(input)~='table' or not Model.accepts_name(input.name)
-        or not M.local_only_path(host.settings,input.path)
+        or sha256~=nil and not valid_sha256(sha256) or not M.local_only_path(host.settings,input.path)
         or not matches(input) then return false end
     local info=input.identity
     if type(info)~='table' or type(info.dev)~='number' or type(info.ino)~='number'
         or type(info.size)~='number' or type(info.modification)~='number' or type(info.change)~='number' then return false end
     local data={path=input.path,identity={mode=info.mode,dev=info.dev,ino=info.ino,size=info.size,
-        modification=info.modification,change=info.change}}
-    local ok,saved=pcall(host.library_db.putProfileState,host.library_db,name,data)
+        modification=info.modification,change=info.change},content_sha256=sha256}
+    local library=host.library_db
+    local ok,saved
+    if expected~=nil then
+        ok,saved=pcall(library.compareProfileState,library,name,expected or nil,data,true)
+    else
+        ok,saved=pcall(library.putProfileState,library,name,data)
+    end
     if not ok or saved~=true or account~=owner(host) then return false end
     local read,stored=pcall(host.library_db.getProfileState,host.library_db,name)
     return read and type(stored)=='table' and stored.path==data.path and type(stored.identity)=='table'
-        and matches(stored) and account==owner(host)
+        and stored.content_sha256==data.content_sha256 and matches(stored) and account==owner(host)
 
 end
 function M.snapshot(host,id)
@@ -128,28 +137,48 @@ local function resolve(host,id,expected,routing)
 end
 M.resolve=resolve
 
--- A rename on the same filesystem keeps the original inode. A copy or
--- replacement needs the separate, explicit association flow from details.
-function M.relocation_candidate(host,id,expected,path)
+local function relocation_source(host,id,expected,path)
     if type(expected)~='table' or not Model.original_name(expected.path)
-        or not Model.original_name(path) or expected.path==path
+        or not Model.original_name(path)
         or expected.path:match('%.([A-Za-z0-9]+)$'):lower()~=path:match('%.([A-Za-z0-9]+)$'):lower()
-        or not M.matches_record(host,id,expected) or not M.local_only_path(host.settings,path)
-        or M.resolve(host,id,expected) then return end
-    local input=Model.capture_original(path)
-    if input and same_file(expected,input) then return input end
+        or not M.local_only_path(host.settings,path) then return end
+    local previous=M.snapshot(host,id)
+    if previous and same_original(expected,previous) and expected.content_sha256==previous.content_sha256
+        and not M.resolve(host,id,expected) then return previous end
 end
 
-function M.relocate(host,id,expected,input,account)
-    if not account or account~=owner(host) or type(input)~='table'
-        or not M.relocation_candidate(host,id,expected,input.path) then return false end
-    -- Compare the complete stored value. Rows sent to the download list omit
-    -- ctime, so they can recognize an already opened or moved source file.
-    local previous=M.snapshot(host,id)
-    if not previous or not same_original(expected,previous) or account~=owner(host) or not matches(input) then return false end
-    local updated={path=input.path,identity=input.identity}
+local function stamp(input)
+    local info=input.identity
+    -- Preserve the exact identity across the background worker's JSON boundary.
+    return ('%.0f:%.0f:%.0f:%.0f:%.0f'):format(info.dev,info.ino,info.size,info.modification,info.change)
+end
+
+-- Legacy records can still verify an in-place rename. With a complete digest,
+-- a recovery can also verify a copy whose device or inode has changed.
+function M.relocation_candidate(host,id,expected,path,current)
+    local previous=relocation_source(host,id,expected,path)
+    local input=previous and Model.capture_original(path)
+    if not input or input.identity.size~=previous.identity.size then return end
+    local sha256
+    if valid_sha256(previous.content_sha256) then
+        sha256=Model.fingerprint(input,current)
+        if sha256~=previous.content_sha256 then return end
+    elseif path==previous.path or not same_file(previous,input) then return end
+    return {path=path,stamp=stamp(input),content_sha256=sha256}
+end
+
+function M.relocate(host,id,expected,path,proof,account)
+    if not account or account~=owner(host) or type(proof)~='table' or proof.path~=path then return false end
+    local previous=relocation_source(host,id,expected,path)
+    local input=previous and Model.capture_original(path)
+    if not input or proof.stamp~=stamp(input) or input.identity.size~=previous.identity.size then return false end
+    if valid_sha256(previous.content_sha256) then
+        if proof.content_sha256~=previous.content_sha256 then return false end
+    elseif proof.content_sha256 or path==previous.path or not same_file(previous,input) then return false end
+    if account~=owner(host) or not matches(input) then return false end
+    local updated={path=path,identity=input.identity,content_sha256=proof.content_sha256}
     local ok,saved=pcall(host.library_db.compareProfileState,host.library_db,key(id),previous,updated,true)
-    return ok and saved==true and account==owner(host) and M.resolve(host,id,updated)==input.path
+    return ok and saved==true and account==owner(host) and M.resolve(host,id,updated)==path
 end
 
 local function recent_events(library)
@@ -312,7 +341,7 @@ function M.list(host,account,after,query)
         local identity=record.identity
         items[#items+1]={book_id=entry.book_id,name=entry.name,title=entry.title,unavailable=unavailable,
             record={path=record.path,identity={mode=identity.mode,dev=identity.dev,ino=identity.ino,
-                size=identity.size,modification=identity.modification}}}
+                size=identity.size,modification=identity.modification},content_sha256=record.content_sha256}}
         return #items<=limit
     end
     local function matches_query(entry)
