@@ -26,7 +26,8 @@ def frame(child, marker):
 
 
 def run(runtime, only_cancel=False, plain_text=False, archive=None, only_resume=False, only_missing_catalog=False,
-        only_saved_close=False, only_dispatch=False, only_index_recovery=False, only_location_history=False):
+        only_saved_close=False, only_dispatch=False, only_index_recovery=False, only_location_history=False,
+        only_cross_file_return=False):
     server = ThreadingHTTPServer(('127.0.0.1', 0), PersonalHandler)
     server.plain_text = plain_text
     thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
@@ -63,6 +64,23 @@ def run(runtime, only_cancel=False, plain_text=False, archive=None, only_resume=
                     server.mode='selection_direct_overlay'
                     probe = [str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_cross_note_probe.lua'),str(REPO)]
                     focused = only_cancel or only_resume or only_dispatch or only_index_recovery
+                    if only_cross_file_return:
+                        for kind in ('mark', 'thought', 'bookmark'):
+                            payload.update(offline=False, kind=kind)
+                            server.calls = []
+                            child = subprocess.run(probe, input=json.dumps(payload), text=True, env=env, cwd=runtime,
+                                                   capture_output=True, timeout=180)
+                            assert frame(child, 'WEREAD_CROSS_NOTE=') == dict(ok=True, offline=False, kind=kind), server.calls
+                        for kind, case in (('mark', 'page'), ('thought', 'scroll'), ('bookmark', 'page'),
+                                           ('mark', 'missing'), ('mark', 'origin_swap'), ('mark', 'target_swap'), ('mark', 'scope')):
+                            payload.update(offline=True, kind=kind, cross_file_return=case)
+                            server.calls = []
+                            child = subprocess.run(probe, input=json.dumps(payload), text=True, env=env, cwd=runtime,
+                                                   capture_output=True, timeout=180)
+                            assert frame(child, 'WEREAD_CROSS_NOTE=') == dict(ok=True, returned=case)
+                            assert not server.calls
+                        print(f'PASS: cross-file note return and refused delivery at {width}x{height}', flush=True)
+                        continue
                     for offline in ((False,) if focused else (False, True)):
                         if offline and only_missing_catalog:
                             refs = list((root/'weread').rglob('catalog.txt'))
@@ -184,6 +202,8 @@ def run(runtime, only_cancel=False, plain_text=False, archive=None, only_resume=
                         input=json.dumps(payload),text=True,env=env,cwd=runtime,capture_output=True,timeout=180)
                     assert frame(child,'WEREAD_CROSS_NOTE=')==dict(ok=True,offline=False,kind='mark')
                     assert any(path=='/book/chapterdownload' for _,_,path in server.calls) and conflict.is_file()
+        if only_cross_file_return:
+            return
         if only_location_history:
             print('PASS: offline same-chapter marks, thoughts and bookmarks use native back and forward at two sizes')
         elif only_saved_close:
@@ -212,8 +232,9 @@ if __name__=='__main__':
     modes.add_argument('--only-dispatch',action='store_true')
     modes.add_argument('--only-index-recovery',action='store_true')
     modes.add_argument('--only-location-history',action='store_true')
+    modes.add_argument('--only-cross-file-return',action='store_true')
     parser.add_argument('--txt',action='store_true')
     parser.add_argument('--candidate',type=Path,help='use an existing release archive')
     args=parser.parse_args()
     run(args.koreader.resolve(),args.only_cancel,args.txt,args.candidate,args.only_resume,args.only_missing_catalog,
-        args.only_saved_close,args.only_dispatch,args.only_index_recovery,args.only_location_history)
+        args.only_saved_close,args.only_dispatch,args.only_index_recovery,args.only_location_history,args.only_cross_file_return)

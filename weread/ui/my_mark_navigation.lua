@@ -119,6 +119,11 @@ local function remember_history(host,origin)
         or before.view_mode=='page' and before.page~=after.page
     if moved then pcall(origin.link.addCurrentLocationToStack,origin.link,origin.location) end
 end
+local function capture_departure(host,owner,job)
+    if job.remember_location and Context.same_location(job.location,reader_location(host)) then
+        return require('weread.ui.mark_navigation_return').capture(host,owner.account,owner.scope)
+    end
+end
 local function cancel_reading_report(host,book_id)
     if host.read_report and host.read_report.job then
         host.read_report:cancel_active_report(tostring(host:detectWeReadBook() or book_id))
@@ -158,6 +163,7 @@ local function open_bound(host,owner,job,result,current,from_checkpoint)
     local navigation=host.progress_sync and host.progress_sync.navigation_generation
     local old_sync=host.progress_sync
     local departure_navigation,departure_generation,departure_account
+    local departure
     local started=os.time();local used=false
     local function receive(reader)
         if used then return false end
@@ -216,7 +222,10 @@ local function open_bound(host,owner,job,result,current,from_checkpoint)
             if next_host._read_resume_active~=active then return end
             next_host._read_resume_active=nil
             local saved,accepted=pcall(sync.finish_file_resume,sync,frame,applied~=nil,applied)
-            if applied then remember_history(next_host,history) end
+            if applied then
+                remember_history(next_host,history)
+                if departure then require('weread.ui.mark_navigation_return').attach(next_host,departure,result.file_stamp) end
+            end
             if not saved or not accepted then
                 next_host:showInfo(_('Reading position opened, but it could not be saved. Check storage before continuing.'))
             elseif not applied then
@@ -249,6 +258,7 @@ local function open_bound(host,owner,job,result,current,from_checkpoint)
         host:closeWeReadUI();receive(host.ui)
     else
         local options=dispatch_options(host,owner,verified,function()
+            departure=capture_departure(host,owner,job)
             if old_sync then
                 local prepared=pcall(old_sync.begin_file_resume_departure,old_sync)
                 if not prepared then
@@ -277,6 +287,7 @@ local function open_direct_target(host,owner,job,result,current,local_source_sha
     local document=host.ui.document
     local account,session=owner.account,host._reader_session_gen or 0
     local target,destination=result.entry,result.path
+    local departure
     local started=os.time();local used=false
     local function receive(reader)
         if used then return false end
@@ -293,7 +304,7 @@ local function open_direct_target(host,owner,job,result,current,local_source_sha
         if not location then return false end
         M.cancel_incoming(next_host)
         local incoming={id=owner.id,account=account,scope=owner.scope,value={},thoughts=owner.thoughts}
-        local pending={owner=incoming}
+        local pending={owner=incoming,departure=departure}
         local function still_current()
             local actual=next_host.ui and next_host.ui.document
             local identity=actual and Identity.read_document(actual,owner.id)
@@ -320,6 +331,7 @@ local function open_direct_target(host,owner,job,result,current,local_source_sha
     local handoff=require('weread.ui.native_home_resume').for_verified_open(destination,target,owner.scope,receive,
         result.file.open_snapshot.archive)
     local options=dispatch_options(host,owner,verified,function()
+        departure=capture_departure(host,owner,job)
         cancel_reading_report(host,owner.id)
         return true
     end)
@@ -726,10 +738,15 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
             local moved_ok,moved=pcall(host.ui.rolling.onGotoXPointer,host.ui.rolling,xpointer)
             if not moved_ok or moved==false then
                 host:showInfo(_(job.failed_label))
-            elseif history then
+            elseif history or incoming and incoming.departure then
                 local Position=require('weread.lib.reader_position')
                 local viewport=Position.snapshot(document,location.view_mode,host.ui.dimen and host.ui.dimen.h)
-                if Position.contains_anchor(document,viewport,xpointer) then remember_history(host,history) end
+                if Position.contains_anchor(document,viewport,xpointer) then
+                    remember_history(host,history)
+                    if incoming and incoming.departure then
+                        require('weread.ui.mark_navigation_return').attach(host,incoming.departure,opened.open_snapshot.archive)
+                    end
+                end
             end
         end
         local function prepare(entry,opened)

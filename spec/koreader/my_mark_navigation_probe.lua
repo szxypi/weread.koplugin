@@ -461,7 +461,12 @@ local ok,reason=pcall(function()
     local function file_bytes(path) local f=assert(io.open(path,'rb'));local bytes=f:read('*a');f:close();return bytes end
     for _i,row in ipairs(entries) do
         local requests_before=tonumber(counters[0]);local uid=tostring(row.chapterUid)
-        local history
+        local history,cross_return
+        if synthetic and partial_book and mode=='live' and uid=='2' and previous_uid~='2' then
+            local source=assert(reader)
+            source.rolling:onGotoPage(2);UI:forceRePaint()
+            cross_return={path=source.document.file,page=source.document:getCurrentPage(),xpointer=source.rolling.xpointer}
+        end
         if synthetic and partial_book and _i==2 then
             assert(reader and previous_uid==uid)
             reader.rolling:onGotoPage(1);UI:forceRePaint()
@@ -849,6 +854,29 @@ local ok,reason=pcall(function()
                 and reader.link:getCurrentLocation().xpointer==history.location.xpointer)
             assert(reader.link:onGoForwardLink() and reader.document:getCurrentPage()==target_page
                 and reader.document:isXPointerInCurrentPage(anchor.xpointer))
+        end
+        if cross_return then
+            local action
+            for _,item in ipairs(plugin:getMainMenuItems()) do
+                if item.text==tr('Return to page before note') then action=item;break end
+            end
+            local destination=reader
+            assert(destination.document.file~=cross_return.path and action,'ordinary cross-file note has no return action')
+            local source_settings=require('docsettings'):open(cross_return.path)
+            local previous=source_settings:readSetting('last_xpointer')
+            assert(previous==cross_return.xpointer)
+            source_settings:delSetting('last_xpointer')
+            assert(source_settings:flush())
+            action.callback()
+            wait(function()
+                reader=require('apps/reader/readerui').instance
+                return reader and reader.document and reader.document.file==cross_return.path
+            end)
+            plugin=reader.weread
+            assert(reader~=destination and reader.document:getCurrentPage()==cross_return.page
+                and reader.rolling.xpointer==cross_return.xpointer,'ordinary note return lost its original page')
+            assert(require('weread.lib.local_export').in_local_resume(plugin) and counters[0]==requests_before)
+            pending_preserved()
         end
         UI:forceRePaint();report.located=report.located+1
         if _i==1 then shot('located') end

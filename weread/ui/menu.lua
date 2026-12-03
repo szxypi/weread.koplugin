@@ -237,6 +237,14 @@ function M:getMainMenuItems()
                 export_return.back(self,receipt)
             end)})
         end
+        local mark_return=package.loaded['weread.ui.mark_navigation_return']
+        local departure=mark_return and mark_return.available(self)
+        if departure then
+            local label=_('Return to page before note')
+            table.insert(reader_items,1,{text=label,callback=self:safeCallback(label,function()
+                mark_return.back(self,departure)
+            end)})
+        end
         if require('weread.lib.native_direct_path').contains(self.settings,self.ui.document.file) then
             local document,session=self.ui.document,self._reader_session_gen
             table.insert(reader_items,1,{text=_('WeRead · Quick menu'),callback=self:safeCallback(_('WeRead · Quick menu'),function()
