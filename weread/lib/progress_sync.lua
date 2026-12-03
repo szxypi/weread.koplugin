@@ -46,10 +46,14 @@ local intent_fields = {
     "unsent_local_position", "cancelled_local_position",
 }
 
-local function same_saved_value(a,b)
+local function same_saved_value(a,b,field)
+    if a==b then return true end
     if type(a)~=type(b) then return false end
-    if type(a)~='table' then return a==b end
-    for key,value in pairs(a) do if not same_saved_value(value,b[key]) then return false end end
+    if type(a)=='number' and (field=='fraction' or field=='chapter_fraction') then
+        return require('weread.lib.book_store').same_reading_fraction(a,b)
+    end
+    if type(a)~='table' then return false end
+    for key,value in pairs(a) do if not same_saved_value(value,b[key],key) then return false end end
     for key in pairs(b) do if a[key]==nil then return false end end
     return true
 end

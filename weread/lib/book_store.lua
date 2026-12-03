@@ -104,6 +104,14 @@ local function encode(value)
     return json:encode(value)
 end
 
+function BookStore.same_reading_fraction(left,right)
+    if not (left>=0 and left<=1 and right>=0 and right<=1) then return false end
+    -- KOReader's JSON writer can round page fractions. Compare what this
+    -- installation can actually store without tolerating different offsets.
+    local ok,equal=pcall(function() return encode(left)==encode(right) end)
+    return ok and equal
+end
+
 local function decode(value)
     if not ok_json then
         error("JSON module is not available")
