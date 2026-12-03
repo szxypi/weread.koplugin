@@ -134,16 +134,17 @@ function M.trusted_reference(entry)
     end
 end
 
-function M.matches_chapter(entry,chapter,catalog)
+function M.matches_chapter(entry,chapter,catalog,reference)
     if entry.chapter_uid~=chapter.chapterUid or entry.book_version~=catalog.version
         or entry.source_catalog_sha256 and entry.source_catalog_sha256~=catalog.reading_digest then return false end
-    if not entry.catalog_sha256 then
+    reference=reference or entry
+    if not reference.catalog_sha256 then
         return entry.source_catalog_sha256==catalog.reading_digest
             and (entry.chapter_idx==nil or chapter.chapterIdx==nil or entry.chapter_idx==chapter.chapterIdx)
     end
-    return entry.catalog_sha256==catalog.reading_digest and entry.catalog_order==chapter.catalog_order
-        and entry.catalog_count==chapter.catalog_count and entry.catalog_prev==chapter.catalog_prev
-        and entry.catalog_next==chapter.catalog_next
+    return reference.catalog_sha256==catalog.reading_digest and reference.catalog_order==chapter.catalog_order
+        and reference.catalog_count==chapter.catalog_count and reference.catalog_prev==chapter.catalog_prev
+        and reference.catalog_next==chapter.catalog_next
 end
 -- Use one index for all copies whose download record binds the exact catalog.
 function M.saved_orders(value,entries)

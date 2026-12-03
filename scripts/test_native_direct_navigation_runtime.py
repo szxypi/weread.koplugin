@@ -93,6 +93,7 @@ fixture.body=lambda uid: '<html><body>' + ''.join(
 REPO=Path(__file__).resolve().parent.parent
 DRAFT_COPY_MODES=('bookmark_copy_epub','bookmark_copy_txt','highlight_copy_epub','highlight_copy_txt')
 CATALOG_CHOICE_MODES=('catalog_choice_epub','catalog_choice_txt','catalog_choice_offline')
+CATALOG_SELECTION_MODES=('catalog_selection_epub','catalog_selection_txt')
 CHECKPOINT_FILE_MODES=('checkpoint_file_before','checkpoint_file_flush')
 
 def frame(child,marker):
@@ -155,7 +156,7 @@ def run(runtime, selected=None):
 def run_cases(runtime,server,candidate,selected):
         modes = selected or ('disconnect_catalog','disconnect_chapter','gap_online','legacy','two','gap','online',
                              'full','copies','saved_picker','adjacent_resume','adjacent_recovery','reconnect_busy','catalog_recovery_epub','catalog_recovery_txt',
-                             'search_recovery_epub','search_recovery_txt',*CATALOG_CHOICE_MODES)
+                             'search_recovery_epub','search_recovery_txt',*CATALOG_CHOICE_MODES,*CATALOG_SELECTION_MODES)
         for width,height,dpi in ((600,800,167),(1264,1680,300)):
             for mode in modes:
                 with tempfile.TemporaryDirectory(prefix='weread-native-nav-',dir='/dev/shm') as root:
@@ -167,7 +168,8 @@ def run_cases(runtime,server,candidate,selected):
                                      deviceId='eink334691225'+'0'*19)
                     endpoint='http://127.0.0.1:'+str(server.server_port)
                     disconnected=mode in ('disconnect_catalog','disconnect_chapter')
-                    catalog_choice=mode in CATALOG_CHOICE_MODES
+                    recover_selection=mode in CATALOG_SELECTION_MODES
+                    catalog_choice=mode in CATALOG_CHOICE_MODES or recover_selection
                     idle_offline=mode=='catalog_choice_offline'
                     server.hold_stage=None
                     server.resume=server.expired=False;server.resume_marker=Path(root)/'resume';server.chapters=[]
@@ -329,6 +331,11 @@ def run_cases(runtime,server,candidate,selected):
                         if disconnected:
                             assert result['path']==saved['39'] and result['network_blocked']
                             print(f'PASS: {mode} cancelled the live request and opened a saved chapter at {width}x{height}',flush=True)
+                        if recover_selection:
+                            assert result['path']==saved['39'] and result['selection_recovered']
+                            assert server.chapters==['37','39'] and server.valid and not server.leaked, 'the catalog choice redownloaded a verified local chapter'
+                            print(f'PASS: {mode} scoped catalog selection recovery at {width}x{height}',flush=True)
+                            continue
                         if catalog_choice:
                             assert result['path']==saved['39'] and result['network_blocked'] and result['filter_survived_outage']
                             assert Path(saved['39']).with_name('catalog.txt').exists()==idle_offline
@@ -370,6 +377,7 @@ if __name__=='__main__':
     group.add_argument('--disconnect-only',action='store_true')
     group.add_argument('--catalog-recovery-only',action='store_true')
     group.add_argument('--catalog-choice-only',action='store_true')
+    group.add_argument('--catalog-selection-only',action='store_true')
     group.add_argument('--search-recovery-only',action='store_true')
     group.add_argument('--reconnect-busy-only',action='store_true')
     args=parser.parse_args()
@@ -386,5 +394,6 @@ if __name__=='__main__':
         else ('disconnect_catalog','disconnect_chapter') if args.disconnect_only
         else ('catalog_recovery_epub','catalog_recovery_txt') if args.catalog_recovery_only
         else CATALOG_CHOICE_MODES if args.catalog_choice_only
+        else CATALOG_SELECTION_MODES if args.catalog_selection_only
         else ('reconnect_busy',) if args.reconnect_busy_only
         else ('search_recovery_epub','search_recovery_txt') if args.search_recovery_only else None)

@@ -5,7 +5,8 @@ local repo=assert(arg[1]);local home=assert(os.getenv('KO_HOME'))
 local json=require('json');local input=json.decode(assert(io.stdin:read('*a')))
 local disconnect=input.mode=='disconnect_catalog' or input.mode=='disconnect_chapter'
 local idle_offline=input.mode=='catalog_choice_offline'
-local catalog_choice=input.mode=='catalog_choice_epub' or input.mode=='catalog_choice_txt' or idle_offline
+local recover_selection=input.mode=='catalog_selection_epub' or input.mode=='catalog_selection_txt'
+local catalog_choice=input.mode=='catalog_choice_epub' or input.mode=='catalog_choice_txt' or idle_offline or recover_selection
 local online=disconnect or catalog_choice or input.mode=='online' or input.mode=='legacy' or input.mode=='gap_online'
 local packaged=online or input.mode=='copies' or input.mode=='gap'
 package.path=(packaged and home..'/plugins/weread.koplugin' or repo)..'/?.lua;'..package.path
@@ -151,6 +152,65 @@ if catalog_choice then
         filter.buttons[1][value and 2 or 1].callback()
     end
     local menu=show_catalog()
+    if recover_selection then
+        local Cache=require('weread.lib.native_direct_cache')
+        local lfs=require('libs/libkoreader-lfs')
+        local sha256=require('weread.lib.crypto').sha256_hex
+        local current=function() return true end
+        local target=assert(Cache.identify(settings,scope.vid,input.last,current))
+        local target_dir=assert(input.last:match('^(.+)/[^/]+$'))
+        local book_dir=assert(target_dir:match('^(.+)/[^/]+$'))
+        local other_digest=sha256('Synthetic other catalog')
+        local names,excluded={},{}
+        for index=1,32 do
+            local version=index<=11 and target.book_version+1 or target.book_version
+            local digest=index>11 and index<=22 and other_digest or target.catalog_sha256
+            local predecessor=index>22 and '777' or target.catalog_prev
+            local xhtml='<html><body><p>Other edition fixture '..index..'</p></body></html>'
+            local copy=assert(Cache.publish(settings,scope.vid,{book_id=target.book_id,title='Fixture',author='Fixture'},
+                {chapterUid=target.chapter_uid,chapterIdx=target.chapter_idx,title='Other edition',catalog_order=target.catalog_order,
+                    catalog_count=target.catalog_count,catalog_prev=predecessor,catalog_next=target.catalog_next},
+                {book_id=target.book_id,chapter_uid=target.chapter_uid,book_version=version,source_sha256=sha256(xhtml),
+                    catalog_sha256=digest,reading_catalog_sha256=digest,missing_images=0,xhtml=xhtml,assets={},css='',
+                    source_channel='eink',coordinate_source_authoritative=false},current))
+            local name=assert(copy.path:match('/([^/]+)/[^/]+$'))
+            assert(not excluded[name] and os.remove(book_dir..'/'..name..'/entry.txt'))
+            names[#names+1]=name;excluded[name]=true
+        end
+        assert(os.remove(target_dir..'/entry.txt'))
+        if input.mode=='catalog_selection_txt' then
+            assert(os.remove(target_dir..'/catalog.txt'))
+            connected=false
+            assert(dofile(repo..'/spec/koreader/offline_network_guard.lua')())
+            require('weread.lib.reader_lifecycle').onNetworkDisconnected(host)
+        end
+        local list_directory=lfs.dir
+        lfs.dir=function(path)
+            if path~=book_dir then return list_directory(path) end
+            local ordered={}
+            for _,name in ipairs(names) do ordered[#ordered+1]=name end
+            for name in list_directory(path) do if not excluded[name] then ordered[#ordered+1]=name end end
+            local index=0
+            return function() index=index+1;return ordered[index] end
+        end
+        search(menu,'outside')
+        assert(#menu.item_table==1)
+        menu:onMenuSelect(menu.item_table[1])
+        wait(function() return host.opened or host.message or saved_menu()~=nil and saved_menu()~=menu end)
+        lfs.dir=list_directory
+        assert(host.opened==input.last and not host.message,
+            'other editions exhausted recovery before the selected local chapter')
+        for _,name in ipairs(names) do
+            assert(not lfs.symlinkattributes(book_dir..'/'..name..'/entry.txt'),
+                'catalog selection repaired an unrelated edition or chapter reference')
+        end
+        assert(lfs.symlinkattributes(target_dir..'/entry.txt','mode')=='file')
+        local opened=assert(require('document/documentregistry'):openDocument(host.opened))
+        assert(opened:loadDocument());opened:setFontFace('Noto Sans');opened:render()
+        assert(assert(opened:findAllText('Chapter 39 native marker',false,0,8,false,0))[1]);opened:close()
+        print('WEREAD_DIRECT_NAV_RESULT='..json.encode({ok=true,mode=input.mode,path=host.opened,selection_recovered=true}))
+        os.exit(0)
+    end
     menu.itemnumber=3
     menu:onGotoPage(3)
     assert(menu:getFocusItem().entry.chapter_index==3)

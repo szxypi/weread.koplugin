@@ -1125,14 +1125,20 @@ function M.start(host,book,view,options)
     end
     local function lookup_saved(is_current,complete_only)
         local chapter=ctx.chapter
-        local rows=Cache.list(host.settings,scope.vid,id,is_current,chapter.chapterUid)
+        local function eligible(entry,reference)
+            return (not complete_only or entry.missing_images==0 and entry.chapter_idx==chapter.chapterIdx)
+                and matches_catalog(entry,chapter,ctx.catalog,reference)
+        end
+        local rows=Cache.list(host.settings,scope.vid,id,is_current,chapter.chapterUid,nil,{
+            matches=function(entry,_,reference) return eligible(entry,reference) end,
+        })
         if not rows then return nil,'storage' end
         local matches,saved={}
         for _,entry in ipairs(rows) do
-            if matches_catalog(entry,chapter,ctx.catalog) then
+            if eligible(entry) then
                 if not complete_only then
                     matches[#matches+1]=entry
-                elseif entry.missing_images==0 and entry.chapter_idx==chapter.chapterIdx then
+                else
                     local verified=open_saved(entry,is_current)
                     if verified then
                         matches[#matches+1]=entry
