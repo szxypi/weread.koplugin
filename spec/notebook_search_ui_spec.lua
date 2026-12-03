@@ -10,7 +10,7 @@ end} end
 package.preload['weread.lib.plugin_util']=function() return {tr=function(v) return v end,T=function(value,...)
     local args={...};return (value:gsub('%%(%d+)',function(n) return tostring(args[tonumber(n)] or '') end))
 end} end
-local mark={schema=1,book_id='1',updated={{bookmarkId='m1',markText='Needle in original'}},chapters={}}
+local mark={schema=1,book_id='1',updated={{bookmarkId='m1',markText='Needle in original',type=1}},chapters={}}
 local thought={schema=1,book_id='2',reviews={{reviewId='t2',content='Another needle'}}}
 local snapshots={marks={['1']=mark},thoughts={['2']=thought}}
 package.preload['weread.lib.my_cloud_marks_store']=function()
@@ -42,12 +42,14 @@ local function setup()
     function host:showInputDialog(dialog) UI:show(dialog) end
     function host:showBusy(_,cancel) self.busy_message={cancel=cancel} end
     function host:closeBusy() self.busy_message=nil end
-    function host:showList(title,items) local menu={title=title,item_table=items};state.result=menu;return menu end
+    function host:showList(title,items,_,options)
+        local menu={title=title,item_table=items,subtitle=options.subtitle};state.result=menu;return menu
+    end
     function host:open_saved(id,kind,note)
         local snapshot=snapshots[kind][id]
         for _,row in ipairs(snapshot and (snapshot.updated or snapshot.reviews) or {}) do
             if (row.bookmarkId or row.reviewId)==note then
-                state.opened=id;state.opened_note=note
+                state.opened=id;state.opened_note=note;state.opened_kind=kind
                 self._my_marks_owner={menu={onCloseWidget=function() self._my_marks_owner=nil end}}
                 return true
             end
@@ -59,9 +61,10 @@ local function setup()
     local function current() return state.current end
     return host,owner,state,current
 end
-local function start(host,owner,state,current,term)
+local function start(host,owner,state,current,term,filter)
     assert(Search.prompt(host,owner,current));local dialog=owner.menu._shelf_popup
-    dialog.input=term;dialog.buttons[1][2].callback();assert(state.task and UI.notice and not host.busy_message)
+    local button=filter and dialog.buttons[2][filter=='marks' and 1 or 2] or dialog.buttons[1][2]
+    dialog.input=term;button.callback();assert(state.task and UI.notice and not host.busy_message)
     state.callback(state.task());assert(not host.busy_message and not UI.notice)
     return assert(state.result)
 end
@@ -130,4 +133,38 @@ find_row(menu,'More results').callback();next_result=state.callback
 UI:close(menu);next_result(state.task())
 assert(not owner.menu._shelf_popup and not owner.note_search_job and not UI.notice,'closing results reopened a pending batch')
 snapshots.marks['1']=mark;snapshots.thoughts['2']=thought
+host,owner,state,current=setup()
+mark.updated[2]={bookmarkId='bookmark',type=0,markText='Bookmark with needle'}
+menu=start(host,owner,state,current,'needle','marks')
+assert(menu.subtitle=='Highlights and bookmarks' and #menu.item_table==5 and menu.item_table[4].saved_note_id=='m1'
+    and menu.item_table[4].mandatory=='Highlight · First book' and menu.item_table[5].saved_note_id=='bookmark'
+    and menu.item_table[5].mandatory=='Bookmark · First book')
+menu.item_table[5].callback();assert(state.opened_kind=='marks' and state.opened_note=='bookmark')
+UI:close(menu)
+menu=start(host,owner,state,current,'needle','thoughts')
+assert(menu.subtitle=='Thoughts' and #menu.item_table==4 and menu.item_table[4].saved_note_id=='t2')
+menu.item_table[4].callback();assert(state.opened_kind=='thoughts' and state.opened_note=='t2')
+UI:close(menu)
+menu=start(host,owner,state,current,'needle')
+assert(menu.subtitle==nil and #menu.item_table==6,'a new search did not default to all notes')
+UI:close(menu)
+mark.updated[2]=nil
+
+host,owner,state,current=setup()
+local many_thoughts={}
+for i=1,205 do many_thoughts[i]={reviewId='q'..i,content='matching note'} end
+snapshots.marks['1']={updated=many,chapters={}}
+snapshots.thoughts['2']={reviews=many_thoughts}
+menu=start(host,owner,state,current,'matching','thoughts')
+find_row(menu,'More results').callback()
+assert(owner.menu._shelf_popup==menu)
+local found_batch=state.task()
+assert(found_batch.filter=='thoughts' and #found_batch.items==5 and found_batch.items[1].item_id=='q201')
+found_batch.items[1].kind='marks';state.callback(found_batch)
+assert(owner.menu._shelf_popup==menu and state.notices[#state.notices]=='Could not search saved notes.',
+    'a response with a note outside the selected filter replaced the current results')
+find_row(menu,'More results').callback();state.callback(state.task());menu=state.result
+assert(menu.subtitle=='Thoughts' and find_row(menu,'Previous results') and not find_row(menu,'More results'))
+find_row(menu,'Previous results').callback();state.callback(state.task())
+assert(state.result.subtitle=='Thoughts' and find_row(state.result,'More results'))
 print('PASS: cross-book note search UI, saved scope and cancellation')

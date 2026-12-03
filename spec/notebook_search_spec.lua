@@ -4,8 +4,8 @@ local function store(ids,rows)
     return {list_ids=function() return ids end,read=function(_,id) return rows[id] end}
 end
 local marks=store({'1','3'}, {
-    ['1']={updated={{bookmarkId='m1',markText='A Needle in a chapter',chapterUid=7},
-        {bookmarkId='m2',markText='Other',chapterUid=8}},chapters={{chapterUid=7,title='Synthetic chapter'}}},
+    ['1']={updated={{bookmarkId='m1',markText='A Needle in a chapter',chapterUid=7,type=1},
+        {bookmarkId='m2',markText='Other',chapterUid=8,type=0}},chapters={{chapterUid=7,title='Synthetic chapter'}}},
     ['3']={updated={{bookmarkId='m3',markText='Needle in a cached extra book'}},chapters={}},
 })
 local thoughts=store({'2','3'}, {
@@ -18,6 +18,20 @@ assert(#out.items==4 and out.items[1].item_id=='m1' and out.items[2].item_id=='t
     and out.items[3].item_id=='m3' and out.items[4].item_id=='t3')
 assert(out.available==4 and out.checked==4 and out.failed==0 and out.not_cached==4 and not out.truncated)
 assert(out.items[1].preview=='A Needle in a chapter' and out.items[2].preview=='Needle in a quotation')
+local mark_results=Search.search(catalog,marks,{list_ids=function() error('read excluded thoughts') end},'needle',nil,'marks')
+assert(mark_results.filter=='marks' and #mark_results.items==2 and mark_results.items[1].mark_type==1
+    and mark_results.items[2].item_id=='m3' and mark_results.items[2].mark_type==nil)
+assert(mark_results.available==2 and mark_results.checked==2 and mark_results.not_cached==2)
+local thought_results=Search.search(catalog,marks,thoughts,'needle',nil,'thoughts')
+assert(thought_results.filter=='thoughts' and #thought_results.items==2 and thought_results.items[1].item_id=='t2'
+    and thought_results.items[2].item_id=='t3' and thought_results.available==2
+    and thought_results.checked==2 and thought_results.not_cached==2)
+local unavailable_marks={list_ids=function() error('could not list chapter metadata') end}
+assert(#Search.search(catalog,unavailable_marks,thoughts,'needle',nil,'thoughts').items==2,
+    'the unavailable auxiliary chapter cache prevented searching saved thought text')
+local bookmark=Search.search(catalog,marks,thoughts,'other',nil,'marks').items[1]
+assert(bookmark and bookmark.mark_type==0 and bookmark.item_id=='m2')
+assert(not pcall(Search.search,catalog,marks,thoughts,'needle',nil,'unknown'))
 local long='😀'..string.rep('前',150)..' NEEdlE '..string.rep('后',100)
 out=Search.search({{bookId='1'}},store({'1'},{['1']={updated={{bookmarkId='long',markText=long}},chapters={}}}),store({},{}),'needle')
 local snippet=out.items[1].preview
@@ -56,6 +70,13 @@ local collection=store({'1'},{['1']={updated=large,chapters={}}})
 local empty=store({},{})
 local first=Search.search({{bookId='1'}},collection,empty,'matching')
 assert(first.truncated and first.next_cursor.offset==200 and first.items[200].item_id=='id200')
+local first_marks=Search.search({{bookId='1'}},collection,empty,'matching',nil,'marks')
+assert(first_marks.next_cursor.filter=='marks')
+assert(Search.search({{bookId='1'}},collection,empty,'matching',first.next_cursor,'marks').changed)
+assert(Search.search({{bookId='1'}},collection,empty,'matching',first_marks.next_cursor).changed)
+first_marks.next_cursor.filter='all'
+assert(Search.search({{bookId='1'}},collection,empty,'matching',first_marks.next_cursor).changed,
+    'relabeling a cursor bypassed the filter even though the first batches contained the same records')
 local second=Search.search({{bookId='1'}},collection,empty,'matching',first.next_cursor)
 assert(second.truncated and second.next_cursor.offset==400 and second.items[1].item_id=='id201' and second.items[200].item_id=='id400')
 local third=Search.search({{bookId='1'}},collection,empty,'matching',second.next_cursor)
@@ -125,11 +146,23 @@ assert(Search.search(books,cached,empty,'chapter menu',first.next_cursor).change
 local chapter_marks=hits(1,200,'matching chapter')
 local chapter_thoughts={reviews={}}
 for i=1,15 do chapter_thoughts.reviews[i]={reviewId='thought-'..i,chapterUid=7} end
-local titled,mark_reads=tracked({'1','2'},{['2']=chapter_marks})
+local titled,mark_reads,_,title_revisions=tracked({'1','2'},{['2']=chapter_marks})
 local quoted=tracked({'2'},{['2']=chapter_thoughts})
 first=Search.search(books,titled,quoted,'matching')
 assert(first.failed==1 and first.next_cursor.resume.source==3 and first.next_cursor.resume.row==1)
 second=Search.search(books,titled,quoted,'matching',first.next_cursor)
 assert(second.failed==1 and second.checked==3 and #second.items==15 and second.items[15].preview=='matching chapter'
     and mark_reads['1']==1 and mark_reads['2']==2,'resuming thoughts lost the chapter titles or failure count')
+
+for i=16,205 do chapter_thoughts.reviews[i]={reviewId='thought-'..i,chapterUid=7} end
+first=Search.search(books,titled,quoted,'matching',nil,'thoughts')
+assert(first.next_cursor.resume and first.available==1 and first.checked==1 and first.failed==0
+    and first.items[1].item_id=='thought-1' and first.items[1].preview=='matching chapter',
+    'thoughts-only search failed to use mark metadata without counting mark snapshots')
+second=Search.search(books,titled,quoted,'matching',first.next_cursor,'thoughts')
+assert(#second.items==5 and second.items[1].item_id=='thought-201')
+title_revisions['2']=title_revisions['2']+1
+chapter_marks.chapters[1].title='Updated section'
+assert(Search.search(books,titled,quoted,'matching',first.next_cursor,'thoughts').changed,
+    'changing only the cached mark chapter title did not invalidate a thoughts cursor')
 print('PASS: cross-book saved notes search, coverage, invalid cache and bound')

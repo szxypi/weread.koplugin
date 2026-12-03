@@ -9,6 +9,16 @@ local UI=require('ui/uimanager')
 local Util=require('weread.lib.plugin_util')
 local _,T=Util.tr,Util.T
 local M={}
+local FILTER_LABEL={marks='Highlights and bookmarks',thoughts='Thoughts'}
+local start
+
+local function note_label(item)
+    if item.kind=='thoughts' then return _('Thought') end
+    if item.mark_type==0 then return _('Bookmark') end
+    if item.mark_type==1 then return _('Highlight') end
+    return _('Cloud mark')
+end
+
 function M.cancel(host,owner)
     local job=owner.note_search_job;owner.note_search_job=nil
     if not job then return end
@@ -16,19 +26,21 @@ function M.cancel(host,owner)
     if owner.note_search_worker then owner.note_search_worker:cancel() end
     if job.busy and host.busy_message==job.busy then host:closeBusy() end
 end
-local function valid_result(value,offset)
+local function valid_result(value,offset,filter)
     local function count(v,max) return type(v)=='number' and v>=0 and v<=max and v%1==0 end
-    if type(value)~='table' or type(value.items)~='table' or #value.items>Model.MAX_RESULTS
+    if type(value)~='table' or value.filter~=filter or type(value.items)~='table' or #value.items>Model.MAX_RESULTS
         or not count(value.available,Store.MAX_BOOKS*2) or not count(value.checked,value.available)
         or not count(value.failed,value.checked) or not count(value.not_cached,10000) or type(value.truncated)~='boolean' then return false end
     local cursor=value.next_cursor
     if value.truncated then
-        if #value.items~=Model.MAX_RESULTS or type(cursor)~='table' or cursor.offset~=offset+Model.MAX_RESULTS
+        if #value.items~=Model.MAX_RESULTS or type(cursor)~='table' or cursor.filter~=filter or cursor.offset~=offset+Model.MAX_RESULTS
             or type(cursor.digest)~='string' or #cursor.digest~=64 or not cursor.digest:match('^[0-9a-f]+$') then return false end
     elseif cursor~=nil then return false end
     for key in pairs(value.items) do if not count(key,#value.items) or key<1 then return false end end
     for _,item in ipairs(value.items) do
         if type(item)~='table' or not Marks.display_id(item.book_id) or item.kind~='marks' and item.kind~='thoughts'
+            or filter~='all' and item.kind~=filter
+            or item.mark_type~=nil and (item.kind~='marks' or item.mark_type~=0 and item.mark_type~=1)
             or type(item.item_id)~='string' or #item.item_id<1 or #item.item_id>256 or item.item_id:find('%s')
             or type(item.preview)~='string' or #item.preview>1024 or item.preview:find('[%z%c]')
             or Protocol.utf8_substr(item.preview,#item.preview)~=item.preview then return false end
@@ -68,7 +80,7 @@ local function show(host,owner,current,catalog,result,paging)
     end
     local function move(page,cursor)
         if not valid() or menu.saved_note_open then return end
-        M.start(host,owner,current,paging.query,{query=paging.query,page=page,cursors=paging.cursors,cursor=cursor},menu)
+        start(host,owner,current,{query=paging.query,filter=paging.filter,page=page,cursors=paging.cursors,cursor=cursor},menu)
     end
     if paging.page>1 then
         rows[#rows+1]={text=_('Previous results'),callback=function() move(paging.page-1,paging.cursors[paging.page-1]) end}
@@ -79,7 +91,7 @@ local function show(host,owner,current,catalog,result,paging)
     for _i,item in ipairs(result.items) do
         local record=item
         rows[#rows+1]={text=record.preview,saved_note_id=record.item_id,saved_book_id=record.book_id,
-            mandatory=_(record.kind=='thoughts' and 'Thought' or 'Cloud mark')..' · '..title(record.book_id),callback=function()
+            mandatory=note_label(record)..' · '..title(record.book_id),callback=function()
             require('weread.ui.my_cloud_marks').open_saved(host,record.book_id,record.kind,record.item_id,menu,valid,function(opened)
                 if opened then
                     local child=host._my_marks_owner
@@ -94,7 +106,8 @@ local function show(host,owner,current,catalog,result,paging)
             end)
         end}
     end
-    menu=host:showList(_('Saved note search results'),rows,nil,{thought_text=true})
+    local filter_label=FILTER_LABEL[paging.filter]
+    menu=host:showList(_('Saved note search results'),rows,nil,{thought_text=true,subtitle=filter_label and _(filter_label)})
     if not menu then return end
     local on_close=menu.onCloseWidget
     menu.onCloseWidget=function(widget,...)
@@ -107,14 +120,13 @@ local function show(host,owner,current,catalog,result,paging)
     end
     Popup.show(owner.menu,menu,function() end)
 end
-function M.start(host,owner,current,query,paging,origin)
+start=function(host,owner,current,paging,origin)
     local catalog=owner.value
     local function live()
         return not host._weread_suspended and not owner.context and current(host,owner) and owner.value==catalog
             and Popup.current(owner.menu,origin) and (not origin or not origin._shelf_popup and not origin.saved_note_open)
     end
     if not live() or owner.note_search_job then return false end
-    paging=paging or {query=query,page=1,cursors={}}
     local cursor=paging.cursor
     local job={origin=origin};owner.note_search_job=job
     job.notice=function()
@@ -134,7 +146,7 @@ function M.start(host,owner,current,query,paging,origin)
     owner.note_search_worker=worker
     local started,active=pcall(worker.start,worker,function()
         return Store.with_read_snapshot(host.library_db,host.client,function(marks,thoughts)
-            return Model.search(catalog and catalog.books or {},marks,thoughts,query,cursor)
+            return Model.search(catalog and catalog.books or {},marks,thoughts,paging.query,cursor,paging.filter)
         end)
     end,function(result)
         if owner.note_search_job~=job then return end
@@ -143,7 +155,9 @@ function M.start(host,owner,current,query,paging,origin)
         if type(result)=='table' and result.changed==true then
             host:showInfo(_('Saved notes changed. Search again to see current results.'));return
         end
-        if not valid_result(result,cursor and cursor.offset or 0) then host:showInfo(_('Could not search saved notes.'));return end
+        if not valid_result(result,cursor and cursor.offset or 0,paging.filter) then
+            host:showInfo(_('Could not search saved notes.'));return
+        end
         paging.cursors[paging.page]=cursor
         show(host,owner,current,catalog,result,paging)
     end)
@@ -154,15 +168,20 @@ function M.prompt(host,owner,current)
     if host._weread_suspended or not current(host,owner) then return false end
     if owner.context or owner.note_search_job then host:showInfo(_('Wait for the current operation to finish.'));return false end
     local dialog
+    local function search(filter)
+        if host._weread_suspended or not current(host,owner) or not Popup.current(owner.menu,dialog) then return end
+        local query=Query.trim(dialog:getInputText())
+        if query=='' then host:showInfo(_('Enter search text.'));return end
+        if #query>1024 or Protocol.utf8_substr(query,#query)~=query then host:showInfo(_('Search text is too long or invalid.'));return end
+        Popup.close(owner.menu)
+        start(host,owner,current,{query=query,filter=filter,page=1,cursors={}})
+    end
     dialog=require('ui/widget/inputdialog'):new{title=_('Search all saved notes'),input='',input_type='text',buttons={{
         {text=_('Cancel'),id='close',callback=function() if Popup.current(owner.menu,dialog) then Popup.close(owner.menu) end end},
-        {text=_('Search'),is_enter_default=true,callback=function()
-            if not current(host,owner) or not Popup.current(owner.menu,dialog) then return end
-            local query=Query.trim(dialog:getInputText())
-            if query=='' then host:showInfo(_('Enter search text.'));return end
-            if #query>1024 or Protocol.utf8_substr(query,#query)~=query then host:showInfo(_('Search text is too long or invalid.'));return end
-            Popup.close(owner.menu);M.start(host,owner,current,query)
-        end},
+        {text=_('Search all'),is_enter_default=true,callback=function() search('all') end},
+    },{
+        {text=_('Search marks'),callback=function() search('marks') end},
+        {text=_('Search thoughts'),callback=function() search('thoughts') end},
     }}}
     Popup.show(owner.menu,dialog,function(widget) host:showInputDialog(widget) end)
     return true

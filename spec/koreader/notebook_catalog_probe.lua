@@ -345,6 +345,7 @@ local ok,reason=pcall(function()
         local array=function() return plugin.client:json_decode('[]') end
         local marks={schema=1,book_id='900001',fetched_at=1000,chapters=array(),updated=array()}
         marks.updated[1]={bookmarkId='saved-mark-a',type=1,markText=string.rep('前',100)..' Synthetic needle in first book'}
+        marks.updated[2]={bookmarkId='saved-bookmark-a',type=0,markText='Synthetic needle bookmark'}
         for index=1,205 do
             marks.updated[#marks.updated+1]={bookmarkId='page-note-'..index,type=1,markText='Pagination token '..index}
         end
@@ -355,6 +356,7 @@ local ok,reason=pcall(function()
         assert(Saved:new(plugin.library_db,plugin.client):write(marks))
         local thoughts={schema=1,book_id='900002',fetched_at=1000,reviews=array()}
         thoughts.reviews[1]={reviewId='saved-thought-b',content='😀 Synthetic needle in a thought',isPrivate=1}
+        thoughts.reviews[2]={reviewId='saved-thought-page',content='Pagination token in a thought',isPrivate=1}
         assert(Saved:new(plugin.library_db,plugin.client,'thoughts'):write(thoughts))
     end
     if real_samples and mode=='live' then
@@ -458,6 +460,35 @@ local ok,reason=pcall(function()
         assert(menu._shelf_popup==results and not results._shelf_popup,'return from a thought discarded its results')
         UI:close(results)
         transfer.start=transfer_start
+        local function search_filtered(term,button_index)
+            menu:onMenuSelect(item('Search all saved notes'))
+            local dialog=assert(menu._shelf_popup)
+            dialog:setInputText(term)
+            dialog.buttons[2][button_index].callback()
+            wait(function() return not owner.note_search_job end)
+            return assert(menu._shelf_popup)
+        end
+        local marked=search_filtered('synthetic needle',1)
+        local marked_ids={}
+        for _,row in ipairs(marked.item_table) do if row.saved_note_id then marked_ids[row.saved_note_id]=row end end
+        assert(marked.subtitle==tr('Highlights and bookmarks') and marked_ids['saved-mark-a'] and marked_ids['saved-mark-extra']
+            and assert(marked_ids['saved-bookmark-a']).mandatory:find(tr('Bookmark'),1,true) and not marked_ids['saved-thought-b'])
+        UI:close(marked)
+        local thoughts_only=search_filtered('synthetic needle',2)
+        local selected
+        for _,row in ipairs(thoughts_only.item_table) do
+            if row.saved_note_id then
+                assert(row.saved_note_id=='saved-thought-b' and not selected)
+                selected=row
+            end
+        end
+        assert(thoughts_only.subtitle==tr('Thoughts') and selected)
+        thoughts_only:onMenuSelect(selected)
+        wait(function() return not thoughts_only.saved_note_open end)
+        assert(plugin._my_marks_owner.thoughts and plugin._my_marks_menu._shelf_popup.text:find('Synthetic needle in a thought',1,true))
+        plugin:cancelMyCloudMarks()
+        assert(menu._shelf_popup==thoughts_only and thoughts_only.subtitle==tr('Thoughts'))
+        UI:close(thoughts_only);tick()
         local Search=require('weread.lib.shelf_search')
         local find=Search.find
         counters[84]=0
@@ -465,9 +496,8 @@ local ok,reason=pcall(function()
             if value:sub(1,#'Pagination token ')=='Pagination token ' then counters[84]=counters[84]+1 end
             return find(value,...)
         end
-        menu:onMenuSelect(item('Search all saved notes'));input_dialog=assert(menu._shelf_popup)
-        input_dialog:setInputText('Pagination token');input_dialog.buttons[1][2].callback()
-        wait(function() return not owner.note_search_job end);results=assert(menu._shelf_popup)
+        results=search_filtered('Pagination token',1)
+        assert(results.subtitle==tr('Highlights and bookmarks'))
         local function result_row(label)
             for _,row in ipairs(results.item_table) do if row.text==tr(label) then return row end end
         end
@@ -505,7 +535,7 @@ local ok,reason=pcall(function()
         end
         results:onMenuSelect(more);wait(function() return not owner.note_search_job end);results=assert(menu._shelf_popup)
         assert(counters[84]==5,'forward pagination rescanned rows before its cursor')
-        assert(result_row('Previous results') and not result_row('More results'))
+        assert(results.subtitle==tr('Highlights and bookmarks') and result_row('Previous results') and not result_row('More results'))
         local ids={};for _,row in ipairs(results.item_table) do if row.saved_note_id then ids[#ids+1]=row.saved_note_id end end
         assert(#ids==5 and ids[1]=='page-note-201' and ids[5]=='page-note-205')
         local selected_index
@@ -538,7 +568,7 @@ local ok,reason=pcall(function()
         if Device:hasDPad() then assert(results:getFocusItem().entry==result_row_item) end
         results:onMenuSelect(result_row('Previous results'));wait(function() return not owner.note_search_job end)
         Search.find=find
-        results=assert(menu._shelf_popup);assert(result_row('More results'))
+        results=assert(menu._shelf_popup);assert(results.subtitle==tr('Highlights and bookmarks') and result_row('More results'))
         UI:close(results);tick();assert(not menu._shelf_popup and counters[0]==before_search)
     elseif real_samples then
         UI:close(results);tick()
