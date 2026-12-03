@@ -339,6 +339,76 @@ if os.getenv('WEREAD_TEST_REOPEN_ARTICLE_RECENT')=='1' then
         return versions_menu,versions_menu.item_table[count]
     end
     assert(read(selector)=='truncated selector')
+    FM:showFiles(home)
+    shelf=assert(FM.instance.weread)
+    local recovery_key=assert(Identity.key(assert(shelf.settings:get_book(recovery_id)),recovery_article))
+    local unavailable=parent..'/'..recovery_new
+    local original_receipt=assert(Open.stamp(unavailable))
+    assert(Store.remember(shelf.library_db,account,recovery_id,recovery_key,unavailable,original_receipt))
+    local moved=unavailable..'.moved'
+    assert(os.rename(unavailable,moved))
+    assert(shelf:openCachedHome())
+    pump(function() return shelf.shelf_view and shelf.shelf_view._discovery_tab=='home' end)
+    home_view=shelf.shelf_view
+    local function home_versions(expected_stamp)
+        press_home()
+        pump(function() return not shelf._cached_chapter_open end)
+        local menu=assert(shelf._mp_versions_menu,'Home did not offer saved versions of the unavailable article')
+        assert(home_view._shelf_popup==menu and #menu.item_table==2 and not Reader.instance)
+        assert(menu.subtitle==tr('Last read version unavailable. Choose a saved copy.'))
+        assert(Store.recent(shelf.library_db,account).stamp==(expected_stamp or original_receipt))
+        return menu,menu.item_table[2]
+    end
+    local home_menu,home_entry=home_versions()
+    shelf.library_db.accountKey=function() return 'another-account' end
+    home_entry.callback()
+    assert(not Reader.instance)
+    shelf.library_db.accountKey=key_reader
+    UI:close(home_menu)
+    home_entry.callback()
+    assert(not Reader.instance and not home_view._shelf_popup)
+    -- A byte-identical replacement at the failed receipt path must not
+    -- become a recovery choice with the original file's reading data.
+    write(unavailable,read(moved))
+    home_menu,home_entry=home_versions()
+    assert(Store.remember(shelf.library_db,account,recovery_id,recovery_key,damaged.path,Open.stamp(damaged.path)))
+    home_entry.callback()
+    assert(not Reader.instance and Store.recent(shelf.library_db,account).path==damaged.path)
+    UI:close(home_menu)
+    local selector_contents='weread-mp-current-v1\n'..recovery_new..'\n'
+    write(selector,selector_contents)
+    local original_body=read(moved)
+    write(unavailable,original_body:sub(1,#original_body-16))
+    local damaged_stamp=assert(Open.stamp(unavailable))
+    assert(Store.remember(shelf.library_db,account,recovery_id,recovery_key,unavailable,damaged_stamp))
+    home_menu=home_versions(damaged_stamp)
+    UI:close(home_menu)
+    assert(read(selector)==selector_contents)
+    write(selector,'truncated selector')
+    assert(Store.remember(shelf.library_db,account,recovery_id,recovery_key,unavailable,original_receipt))
+    home_menu,home_entry=home_versions()
+    local old_version=damaged.path..'.home-original'
+    local close_home=shelf.closeWeReadUI
+    shelf.closeWeReadUI=function(self)
+        self.closeWeReadUI=close_home
+        close_home(self)
+        assert(os.rename(damaged.path,old_version))
+        write(damaged.path,read(old_version))
+    end
+    home_menu:onMenuSelect(home_entry)
+    local failure=assert(UI:getTopmostVisibleWidget())
+    assert(not Reader.instance and shelf.shelf_view and shelf.shelf_view._discovery_tab=='home'
+        and failure.text==tr('The saved article changed or is unavailable. Reopen its article list and try again.'))
+    UI:close(failure)
+    assert(os.rename(old_version,damaged.path))
+    home_view=shelf.shelf_view
+    home_menu,home_entry=home_versions()
+    home_menu:onMenuSelect(home_entry)
+    expect_location(damaged):onClose(false)
+    assert(Store.recent(shelf.library_db,account).path==damaged.path and read(selector)=='truncated selector')
+    assert(os.rename(moved,unavailable) and network[0]==0)
+    print('PASS: Home offers same-article saved versions for a missing, unreadable, or replaced last copy and only resumes an explicit version with its original page and bookmark')
+
     local versions_menu,entry=open_saved_versions(3)
     local original_account_key=shelf.library_db.accountKey
     shelf.library_db.accountKey=function() return 'another-account' end
@@ -371,7 +441,6 @@ if os.getenv('WEREAD_TEST_REOPEN_ARTICLE_RECENT')=='1' then
     expect_location(damaged):onClose(false)
     assert(read(selector)=='truncated selector')
 
-    local selector_contents='weread-mp-current-v1\n'..recovery_new..'\n'
     local current_path=parent..'/'..recovery_new
     write(selector,selector_contents)
     local body=read(current_path)

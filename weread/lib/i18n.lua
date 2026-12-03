@@ -855,6 +855,7 @@ local zh = {
     ["No cached articles."] = "没有已缓存的文章。",
     ["The saved article changed or is unavailable. Reopen its article list and try again."] = "文章缓存已变化或暂不可用，请重新打开文章列表后再试。",
     ["Current version unavailable. Choose a saved copy."] = "当前版本不可用。请选择已保存的副本。",
+    ["Last read version unavailable. Choose a saved copy."] = "上次阅读的版本不可用。请选择已保存的副本。",
     ["Checking saved article versions…\nTap or press a key to cancel."] = "正在检查已保存的文章版本…\n轻触屏幕或按键取消。",
     ["Saved copy"] = "已保存副本",
     ["Download a new version of this article?\n\n%1\n\nThe previous version, its reading position and notes are kept in Saved versions. No position or notes are copied into the new version."] = "重新下载这篇文章？\n\n%1\n\n旧版正文、阅读位置和笔记仍保留，可从「已保存版本」打开。不会向新版复制旧版的定位或笔记。",

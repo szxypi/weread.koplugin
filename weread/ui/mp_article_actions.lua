@@ -4,6 +4,7 @@ local Downloads=require('weread.lib.mp_saved_article_store')
 local Identity=require('weread.lib.mp_cache_identity')
 local Versions=require('weread.lib.mp_cache_versions')
 local Open=require('weread.ui.cached_chapter_open')
+local Popup=require('weread.ui.shelf_popup')
 local UIManager=require('ui/uimanager')
 local Util=require('weread.lib.plugin_util')
 local _,T=Util.tr,Util.T
@@ -63,26 +64,33 @@ local function unchanged(host,book,article,saved)
 end
 local function failed(host) host:showInfo(_('The saved article changed or is unavailable. Reopen its article list and try again.')) end
 
-local function independent_history(host,book,article,owner)
+local function independent_history(host,book,article,owner,options)
+    options=options or {}
+    local view,receipt=options.view,options.receipt
+    local function unavailable()
+        if options.on_unavailable then return options.on_unavailable() end
+        failed(host)
+        return false
+    end
     local id=book.book_id or book.bookId
     local key=Identity.key(book,article)
     local auth=host.settings.get_auth_scope and host.settings:get_auth_scope()
     if not auth or not owner.account or not key or not Versions.may_have_versions(owner.root,key) then
-        failed(host);return false
+        return unavailable()
     end
     local function scoped(closed)
         return current(host,owner,book,closed) and host.settings:auth_scope_matches(auth)
-            and Identity.key(book,article)==key
+            and Identity.key(book,article)==key and (not options.context_valid or options.context_valid(closed))
     end
     local function available()
         return Downloads.has(host.library_db,owner.account,id,key)
     end
     local picker=host._mp_cache_picker
     local page=picker and picker.page
-    local token=picker or {}
+    local token=view or picker or {}
     local function checking()
         return host._mp_independent_versions==token and host._mp_cache_picker==picker
-            and (not picker or picker.page==page) and scoped()
+            and (not picker or picker.page==page) and (not view or Popup.current(view,nil)) and scoped()
     end
     local function clear()
         if host._mp_independent_versions==token then host._mp_independent_versions=nil end
@@ -90,20 +98,32 @@ local function independent_history(host,book,article,owner)
     if host._mp_independent_versions then Open.cancel(host,host._mp_independent_versions) end
     host._mp_independent_versions=token
     return Open.start(host,token,checking,function()
-        if scoped() and available() then return Versions.list_independent(owner.root,key) end
+        if not scoped() or not available() then return end
+        local entries=Versions.list_independent(owner.root,key)
+        if not entries or not receipt then return entries end
+        local alternatives={}
+        for _,entry in ipairs(entries) do
+            if entry.path~=receipt.path or Open.stamp(entry.path)==receipt.stamp then
+                alternatives[#alternatives+1]=entry
+            end
+        end
+        return alternatives
     end,function(entries)
         clear()
-        if not entries or #entries==0 then failed(host);return end
+        if not entries or #entries==0 then return unavailable() end
         local rows,menu={}
+        local function menu_current()
+            return host._mp_versions_menu==menu and (not view or Popup.current(view,menu))
+        end
         for index,entry in ipairs(entries) do
             rows[index]={text=T(_('Version %1 · %2'),index,os.date('%Y-%m-%d %H:%M',entry.info.modification)),
                 mandatory=_('Saved copy'),callback=function()
-                    if host._mp_versions_menu~=menu or menu:getPageNumber(index)~=menu.page or not scoped() then return end
-                    if not Versions.matches_independent(entry) or not available() then failed(host);return end
+                    if not menu_current() or menu:getPageNumber(index)~=menu.page or not scoped() then return end
                     local function guard(closed)
-                        if scoped(closed) and (closed or host._mp_versions_menu==menu)
-                            and Versions.matches_independent(entry) and available() then return true end
-                        if scoped(closed) then failed(host) end
+                        if not scoped(closed) then return false end
+                        if (closed or menu_current()) and Versions.matches_independent(entry) and available() then return true end
+                        if closed and options.on_closed_failure then options.on_closed_failure() end
+                        failed(host)
                         return false
                     end
                     return require('weread.ui.mp_record_recovery').open(host,book,article,entry.path,{
@@ -117,9 +137,15 @@ local function independent_history(host,book,article,owner)
                 end}
         end
         close(host,'_mp_versions_menu');menu=host:showList(_('Saved versions'),rows,nil,{
-            subtitle=_('Current version unavailable. Choose a saved copy.'),
+            subtitle=options.subtitle or _('Current version unavailable. Choose a saved copy.'),
         });own(host,'_mp_versions_menu',menu)
-    end,{cleanup=clear,max_bytes=512*1024,message=_('Checking saved article versions…\nTap or press a key to cancel.')})
+        if menu and view and not Popup.show(view,menu,function() end) then close(host,'_mp_versions_menu') end
+    end,{cleanup=clear,shelf_owner=view,max_bytes=512*1024,
+        message=_('Checking saved article versions…\nTap or press a key to cancel.')})
+end
+
+function M.saved_versions(host,book,article,options)
+    return independent_history(host,book,article,scope(host,book),options)
 end
 function M.refresh(host,book,article)
     local ok,saved=pcall(source,host,book,article)

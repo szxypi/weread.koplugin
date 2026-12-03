@@ -116,14 +116,37 @@ local function account_ids(host,registered)
     return ids
 end
 
+local function inspect_receipt(host,account,registered,receipt)
+    registered=registered or Downloads.candidates(host.library_db,account,receipt.book_id,receipt.key)
+    if not registered then return end
+    local wanted={key=receipt.key,path=receipt.path,stamp=receipt.stamp,exact=true}
+    return inspect(host,account,receipt.book_id,registered[receipt.book_id],true,wanted)
+end
+
 local function inspect_recent(host,account,registered,id)
-    local recent=Downloads.recent(host.library_db,account,id)
-    if recent then
-        registered=registered or Downloads.candidates(host.library_db,account,recent.book_id,recent.key)
-        if not registered then return end
-        recent.exact=true
-        return inspect(host,account,recent.book_id,registered[recent.book_id],true,recent)
+    local receipt=Downloads.recent(host.library_db,account,id)
+    if receipt then return inspect_receipt(host,account,registered,receipt) end
+end
+
+local function inspect_home_resume(host,account)
+    local receipt=Downloads.recent(host.library_db,account)
+    if not receipt then return end
+    local exact=inspect_receipt(host,account,nil,receipt)
+    if exact then
+        local root=require('weread.lib.content').book_resolved_dir(host.settings,receipt.book_id,exact.book)
+        if require('weread.lib.mp_cache_versions').current_readable(root,receipt.key,receipt.path) then
+            return {exact=exact}
+        end
     end
+    -- A receipt can identify the failed open, but only an account-owned
+    -- download registration can authorize looking for a separate version.
+    local groups=Downloads.list(host.library_db,account,receipt.book_id,receipt.key)
+    local group=groups and groups[receipt.book_id]
+    if not group or #group.articles~=1 then return end
+    local book,conflict=Access.load_cached_book(host.settings,receipt.book_id)
+    if conflict then return end
+    return {receipt=receipt,book={book_id=receipt.book_id,title=title(group.title) or _('Public Account'),
+        cache_dir=book and book.cache_dir},article=group.articles[1]}
 end
 
 local function matches_latest(library,account,id,proof)
@@ -170,17 +193,32 @@ function M.resume_recent(host)
         if fs.symlinkattributes(path,'mode')=='file' then return Open.stamp(path) end
     end
     return Open.start(host,view,function() return account_current() and current() end,function()
-        return inspect_recent(host,account)
+        return inspect_home_resume(host,account)
     end,function(result)
-        local row=result and result.articles and result.articles[1]
-        if not row then return recent_unavailable(host) end
-        local id,copy=result.book.book_id,row.copy
+        if not result or not (result.exact or result.receipt) then return recent_unavailable(host) end
+        if result.receipt then
+            local receipt=result.receipt
+            local function context_valid(closed)
+                return owner_current() and matches_latest(host.library_db,account,receipt.book_id,receipt)
+                    and (closed and not host.shelf_view or not closed and page_current())
+            end
+            if not context_valid() then return false end
+            return require('weread.ui.mp_article_actions').saved_versions(host,result.book,result.article,{
+                view=view,receipt=receipt,context_valid=context_valid,
+                subtitle=_('Last read version unavailable. Choose a saved copy.'),
+                on_unavailable=function() return recent_unavailable(host) end,
+                on_closed_failure=function() host:showHome(nil,nil,nil,true) end,
+            })
+        end
+        local exact=result.exact
+        local row=exact.articles[1]
+        local id,copy=exact.book.book_id,row.copy
         local function verified()
             return owner_current() and stamp(copy.path)==copy.stamp
                 and matches_latest(host.library_db,account,id,copy)
         end
         if not verified() then return recent_unavailable(host) end
-        return require('weread.ui.mp_record_recovery').open(host,result.book,row.article,copy.path,{
+        return require('weread.ui.mp_record_recovery').open(host,exact.book,row.article,copy.path,{
             -- A legacy recovery can deliberately close Home. Its own job tracks
             -- that transition while the exact original receipt stays current.
             context_valid=verified,
@@ -189,7 +227,7 @@ function M.resume_recent(host)
                 if not expected then return recent_unavailable(host) end
                 local opening_from_home=host.shelf_view==view and current()
                 local epoch=host.discovery_epoch or 0
-                return Saved.open_and_remember(host,result.book,row.article,selected,function(closed)
+                return Saved.open_and_remember(host,exact.book,row.article,selected,function(closed)
                     if verified() and stamp(selected)==expected then return true end
                     if owner_current() then
                         if closed and opening_from_home and not host.shelf_view and host.discovery_epoch==epoch+1 then
