@@ -112,6 +112,7 @@ function M:_begin(minutes)
         local ok=pcall(function()
             local position,reason,context=sync:capture_local()
             if not position or reason or not context then self:_failed(cycle);return end
+            local before_read=sync:capture_cloud_choice(context.book_id)
             sync:fetch_remote_checked(context.book_id,context.chapters,cycle,function() return self:current(cycle) end,function(remote,reason_)
                 if not self:current(cycle) then return end
                 if not remote then
@@ -121,9 +122,21 @@ function M:_begin(minutes)
                 position=sync:capture_local()
                 if not position then self:_failed(cycle);return end
                 if not remote.conflict and sync:_compare_source(position,remote,context.chapters)=='same' then
+                    local baseline=sync:capture_cloud_choice(context.book_id)
+                    local pending=baseline.pending_upload_position
+                    -- Renewal may have checkpointed the page just compared. An unrelated
+                    -- position staged during the read must wait for a fresh decision.
+                    local unchanged=sync:cloud_choice_current(before_read,baseline)
+                    if baseline.source_dispatch or pending and (baseline.pending_upload_account~=baseline.account
+                        or not unchanged and not Readback.same_intent(pending,position)) then
+                        self:halt()
+                        sync:_clear_verified('interval_local_intent_changed',true)
+                        sync.state='unverified'
+                        return
+                    end
                     self.cycle=nil;sync.dirty=false
                     local verified_reason=context.book_id:sub(1,3)=='CB_' and 'cb_interval_positions_match' or 'interval_positions_match'
-                    if not pcall(sync._mark_verified,sync,context.book_id,verified_reason,position,remote,nil,true) then
+                    if not pcall(sync._mark_verified,sync,context.book_id,verified_reason,position,remote,nil,baseline) then
                         sync:_sync_save_failed(cycle.scope)
                     end
                     return

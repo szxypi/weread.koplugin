@@ -125,6 +125,28 @@ f.sync:_mark_verified('900001','synthetic',f.position,{book_id='900001',chapter_
 f.clock=160;local tick=assert(f.sync.interval.task);f.tasks[tick]=nil;tick()
 expect(f.sync.interval.cycle and f.renewals==1,'timed preflight skipped recovery')
 f.complete();expect(f.sync.verified and not f.sync.dirty and not f.sync.interval.cycle,'timed recovery did not finish read-only equality')
+f=fixture();f.values.sync.upload_interval_minutes=1
+f.sync:_mark_verified('900001','synthetic',f.position,{book_id='900001',chapter_uid=11,chapter_idx=0,chapter_offset=1000,percent=37})
+f.clock=160;tick=assert(f.sync.interval.task);f.tasks[tick]=nil;tick()
+expect(f.sync.interval.cycle and f.renewals==1,'timer did not reach the renewal-and-compare path')
+local newer={id='newer-synthetic-dispatch',account=f.sync:_account_key()}
+f.sync.settings.patch_reading_state=function(_self,id,_patch,_durable,expected)
+    local book=f.values.books[id]
+    book.source_dispatch=newer
+    expect(type(expected)=='function' and not expected(book),'timed recovery did not protect the reviewed intent')
+    return false,'reading state changed'
+end
+f.complete()
+expect(f.values.books['900001'].source_dispatch==newer and not f.sync.verified and not f.sync.interval.cycle
+    and #f.reads==4,'timed recovery overwrote a newer dispatch or retained upload authority')
+f=fixture();f.values.sync.upload_interval_minutes=1
+f.sync:_mark_verified('900001','synthetic',f.position,{book_id='900001',chapter_uid=11,chapter_idx=0,chapter_offset=1000,percent=37})
+f.clock=160;tick=assert(f.sync.interval.task);f.tasks[tick]=nil;tick()
+local other_position=copy(f.position);other_position.source_position.chapter_offset=2000
+f.values.books['900001'].pending_upload_position=other_position
+f.complete()
+expect(f.values.books['900001'].pending_upload_position==other_position and not f.sync.verified and not f.sync.interval.cycle,
+    'timer equality cleared a pending position that did not match the current page')
 f=fixture();f.values.sync.upload_interval_minutes=1;f.sync:_mark_verified('900001','synthetic',f.position,{})
 f.clock=160;tick=assert(f.sync.interval.task);f.tasks[tick]=nil;tick()
 f.values.sync.upload_interval_minutes=0;f.sync.interval:reschedule();f.complete()
