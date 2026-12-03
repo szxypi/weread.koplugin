@@ -17,12 +17,11 @@ end
 -- KOReader can load and clean up several generations of sidecar records on
 -- open. Examine all candidates without invoking DocSettings:open or touching
 -- them; then let the UI recheck their identities before opening the moved book.
-function M.destination_records(copy,account,expected)
+local function inspect_records(path,expected,matches)
     local ok,result=pcall(function()
         local Doc=require('docsettings')
         local Data=require('weread.lib.mp_record_data')
         local fs=require('libs/libkoreader-lfs')
-        local path=copy.path
         local filename=Doc.getSidecarFilename(path)
         local history=Doc:getHistoryPath(path)
         local candidates={history,history..'.old',path..'.kpdfview.lua'}
@@ -49,13 +48,43 @@ function M.destination_records(copy,account,expected)
                 local raw=file:read(Data.MAX_BYTES+1)
                 file:close()
                 assert(raw and #raw==info.size and stamp(fs.symlinkattributes(candidate))==identity)
-                assert(M.matches_link(Data.read(raw).weread_translation_original,copy,account))
+                assert(matches(Data.read(raw)))
             end
             records[candidate]=identity
         end
         return records
     end)
     return ok and result or nil
+end
+
+function M.destination_records(copy,account,expected)
+    return inspect_records(copy.path,expected,function(record)
+        return M.matches_link(record.weread_translation_original,copy,account)
+    end)
+end
+
+function M.original_record(copy,account)
+    return {schema=1,account=account,book_id=copy.book_id,source_file_id=copy.source_file_id,
+        source_archive_sha256=copy.source_archive_sha256}
+end
+
+function M.original_records(copy,account,path,expected)
+    return inspect_records(path,expected,function(record)
+        local recorded_path=record.doc_path
+        if type(recorded_path)~='string'
+            or recorded_path~=copy.source and recorded_path~=copy.source_alias and recorded_path~=path then return false end
+        if record.weread_translation_original then return false end
+        local mark=record.weread_translation_source
+        if type(mark)=='table' and mark.schema==1 and mark.account==account and mark.book_id==copy.book_id
+            and mark.source_file_id==copy.source_file_id and mark.source_archive_sha256==copy.source_archive_sha256 then return true end
+        local copies=record.weread_translation_copies
+        if type(copies)~='table' then return false end
+        for _,entry in pairs(copies) do
+            if type(entry)=='table' and entry.schema==1 and entry.account==account and entry.book_id==copy.book_id
+                and entry.source_file_id==copy.source_file_id and entry.file_id==copy.file_id then return true end
+        end
+        return false
+    end)
 end
 
 function M.check(source,target,settings,util,lfs,source_hash)

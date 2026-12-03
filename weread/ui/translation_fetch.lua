@@ -60,6 +60,7 @@ end
 function M.cancel(host)
     local generation=package.loaded['weread.ui.translation_generation'];if generation then generation.cancel(host) end
     local annotations=package.loaded['weread.ui.translation_annotations'];if annotations then annotations.cancel(host) end
+    local relocation=package.loaded['weread.ui.translation_original_relocation'];if relocation then relocation.cancel(host) end
     close_resume_prompt(host)
     close_result(host)
     cancel_fetch(host)
@@ -67,6 +68,7 @@ end
 function M.view_changed(host)
     local generation=package.loaded['weread.ui.translation_generation'];if generation then generation.view_changed(host) end
     local annotations=package.loaded['weread.ui.translation_annotations'];if annotations then annotations.view_changed(host) end
+    local relocation=package.loaded['weread.ui.translation_original_relocation'];if relocation then relocation.view_changed(host) end
     local job=host.translation_fetch_job
     if job and not (job.renewal and current_view(host,job.owner) or current(host,job.owner)) then M.cancel(host) end
     if host._translation_resume_owner and not current(host,host._translation_resume_owner) then M.cancel(host) end
@@ -241,26 +243,27 @@ function M.open_original(host,profile,expected)
     if not entry or not scope or not host.settings:auth_scope_matches(scope) then return false end
     local ui,session=host.ui,host._reader_session_gen
     local doc,copy_path=ui.document,ui.document.file
-    local original_path,original_id,account=entry.path,entry.file_id,entry.account
+    local Relocate=require('weread.ui.translation_original_relocation')
+    local Store=require('weread.lib.translation_saved_copies')
+    local registration=Relocate.registration(host,entry,copy_path)
+    local original_path=registration and registration.source_alias or entry.path
+    local account=entry.account
     local view_mode=ui.view and ui.view.view_mode or 'page'
     local location=Context.location(doc,view_mode)
     if not location then return false end
-    local original_info,copy_info=stat(original_path),stat(copy_path)
-    local original_stamp,copy_stamp=Open.stamp(original_path),Open.stamp(copy_path)
+    local copy_info,copy_stamp=stat(copy_path),Open.stamp(copy_path)
     local function unavailable()
         host:showInfo(_('The original book is unavailable or has changed.'))
         return false
     end
-    if not original_stamp or not copy_stamp or not original_info or original_info.mode~='file'
-        or not copy_info or copy_info.mode~='file'
-        or original_info.dev==copy_info.dev and original_info.ino==copy_info.ino then return unavailable() end
+    if not copy_stamp or not copy_info or copy_info.mode~='file' then return unavailable() end
     local function same_account(next_host)
         return next_host.library_db:accountKey()==account and next_host.settings:auth_scope_matches(scope)
     end
     local function active()
         return not host._weread_suspended and host.ui==ui and ui.document==doc and doc.file==copy_path
             and host._reader_session_gen==session and same_account(host)
-            and M.original_entry(host)==entry and entry.path==original_path and entry.file_id==original_id
+            and M.original_entry(host)==entry
             and Open.stamp(copy_path)==copy_stamp
             and Context.same_location(location,Context.location(doc,view_mode))
     end
@@ -268,37 +271,82 @@ function M.open_original(host,profile,expected)
     local function busy()
         return sync and (sync.uploading or sync.pulling) or host.read_report and host.read_report.job
     end
-    if busy() then host:showInfo(_('The reader is busy. Please try again shortly.'));return false end
+    local function show_busy()
+        host:showInfo(_('The reader is busy. Please try again shortly.'))
+        return false
+    end
+    if busy() then return show_busy() end
     local member=Dom.member(doc,location.xpointer)
     local snapshot=member and Source.document_metadata(doc,entry.book_id,nil,member.render_path)
     local pointer=member and member.xpointer or location.xpointer
     local mapped=require('weread.lib.translation').remap_xpointer(profile,pointer,'original')
-    local input={book_id=entry.book_id,original_chapter_uid=entry.chapter_uid,original_path=original_path,
-        copy_path=copy_path,original_file_id=original_id,copy_file_id=entry.copy_file_id,xpointer=mapped or pointer}
-    if snapshot then input.current={book_id=entry.book_id,chapter_uid=snapshot.chapter_uid,metadata=snapshot.metadata} end
-    host:closeWeReadUI()
-    return Open.start(host,doc,active,function()
-        if not Isolation.check(copy_path,original_path) then return end
-        return Fetch.original(input)
-    end,function(result)
-        if type(result)~='table' or result.ok~=true or not same(stat(original_path),original_info)
-            or Open.stamp(original_path)~=original_stamp then return unavailable() end
-        if busy() then host:showInfo(_('The reader is busy. Please try again shortly.'));return false end
-        if sync then sync:begin_cloud_source_navigation() end
-        LocalExport.open(host,original_path,function(reader)
-            local next_host=reader and reader.weread
-            local original=reader and reader.document
-            if not next_host or not original or original.file~=original_path or not same_account(next_host)
-                or not Open.matches_opened_file(original_path,original_stamp)
-                or require('weread.lib.book_file_identity').read_document(original,input.book_id).file_id~=original_id then return end
-            if next_host.progress_sync then next_host.progress_sync:begin_cloud_source_navigation() end
-            local target=result.target
-            if type(target)=='string' and #target<=4096 and original:isXPointerInDocument(target) then
-                require('weread.lib.reader_position').goto_xpointer(reader,target)
+    local function registered()
+        return Store.same(registration,Relocate.registration(host,entry,copy_path))
+            and require('weread.ui.translation').is_opened_copy(host,account,{
+                path=copy_path,stamp=copy_stamp,book_id=entry.book_id,file_id=entry.copy_file_id,
+                source=entry.path,source_file_id=entry.file_id,chapter_uid=entry.chapter_uid})
+    end
+    local function open_target(path,choosing)
+        local moved=choosing or registration and registration.source_alias~=nil
+        local function rejected()
+            if not choosing then return unavailable() end
+            host:showInfo(_('The selected file could not be verified as the moved original.'))
+            return false
+        end
+        local info,stamp=stat(path),Open.stamp(path)
+        if not stamp or not info or info.mode~='file' or info.dev==copy_info.dev and info.ino==copy_info.ino
+            or moved and not registered() then return rejected() end
+        local input={book_id=entry.book_id,original_chapter_uid=entry.chapter_uid,original_path=path,
+            copy_path=copy_path,original_file_id=entry.file_id,copy_file_id=entry.copy_file_id,xpointer=mapped or pointer}
+        if snapshot then input.current={book_id=entry.book_id,chapter_uid=snapshot.chapter_uid,metadata=snapshot.metadata} end
+        return Open.start(host,doc,active,function()
+            local proof=moved and Relocate.verify(host,registration,account,path,copy_stamp)
+            if moved and not proof or not moved and not Isolation.check(copy_path,path) then return end
+            local result=Fetch.original(input)
+            if result and result.ok then return {result=result,proof=proof} end
+        end,function(value)
+            local result=type(value)=='table' and value.result
+            local proof=result and value.proof
+            local function verified()
+                return active() and same(stat(path),info) and Open.stamp(path)==stamp
+                    and (not moved or proof and proof.path==path and proof.stamp==stamp
+                        and Relocate.current(host,registration,account,proof))
             end
+            if type(result)~='table' or result.ok~=true or moved and not registered() or not verified() then return rejected() end
+            if busy() then return show_busy() end
+            if choosing and not Store.relocate_original(host.library_db,account,registration,path,function()
+                return verified() and Relocate.missing(original_path)
+            end) then return rejected() end
+            if sync then sync:begin_cloud_source_navigation() end
+            local launch=moved and LocalExport.open_resume or LocalExport.open
+            launch(host,path,function(reader)
+                local next_host=reader and reader.weread
+                local original=reader and reader.document
+                if not next_host or not original or original.file~=path or not same_account(next_host)
+                    or not Open.matches_opened_file(path,stamp)
+                    or require('weread.lib.book_file_identity').read_document(original,input.book_id).file_id~=entry.file_id then return end
+                if moved and reader.doc_settings and not reader.doc_settings:has('weread_translation_source') then
+                    -- Bind any new KOReader sidecar to the verified source so a
+                    -- later return never mistakes unrelated metadata for ours.
+                    reader.doc_settings:saveSetting('weread_translation_source',Isolation.original_record(registration,account))
+                end
+                if next_host.progress_sync then next_host.progress_sync:begin_cloud_source_navigation() end
+                local target=result.target
+                if type(target)=='string' and #target<=4096 and original:isXPointerInDocument(target) then
+                    require('weread.lib.reader_position').goto_xpointer(reader,target)
+                end
+            end)
+            return true
+        end,{message=_('Checking saved translation…'),max_bytes=64*1024,timeout=moved and 180 or nil})
+    end
+    host:closeWeReadUI()
+    if registration and Relocate.missing(original_path) and registered() then
+        return Relocate.choose(host,original_path,active,function(path)
+            if busy() then return show_busy() end
+            return open_target(path,true)
         end)
-        return true
-    end,{message=_('Checking saved translation…'),max_bytes=64*1024})
+    end
+    return open_target(original_path,false)
 end
 local function offer_saved(host,o,message)
     if not saved_entry(host,o,true) then return false end
@@ -460,7 +508,10 @@ function M.start(host,full,resume)
             error(result,0)
         end
         if result.ok and output:owns() then
-            result.archive_sha256,result.archive_stamp=require('weread.ui.downloaded_translations').fingerprint(output.path,result.bytes)
+            local fingerprint=require('weread.ui.downloaded_translations').fingerprint
+            result.archive_sha256,result.archive_stamp=fingerprint(output.path,result.bytes)
+            result.source_archive_sha256,result.source_archive_stamp=fingerprint(o.file,o.stat.size,
+                require('weread.lib.personal_upload').MAX_BYTES)
         end
         result.auth=capture();return result
     end

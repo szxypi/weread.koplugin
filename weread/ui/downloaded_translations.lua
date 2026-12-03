@@ -21,9 +21,10 @@ local function missing(path)
     return info==nil and code==2
 end
 
-function M.fingerprint(path,bytes)
+function M.fingerprint(path,bytes,maximum)
     local info=fs().symlinkattributes(path)
-    if not info or info.mode~='file' or info.size~=bytes or bytes<1 or bytes>Store.MAX_COPY_BYTES then return end
+    bytes=bytes or info and info.size
+    if not info or info.mode~='file' or info.size~=bytes or bytes<1 or bytes>(maximum or Store.MAX_COPY_BYTES) then return end
     local stamp=Open.stamp(path)
     local digest=require('weread.lib.personal_upload').fingerprint({path=path,size=bytes,identity=info},function() return true end)
     if stamp and digest and Open.stamp(path)==stamp then return digest,stamp end
@@ -36,9 +37,11 @@ function M.remember(host,o,path,result,source_hash)
         source_hash=hash
     end
     local digest=result.archive_stamp and result.archive_stamp==Open.stamp(path) and result.archive_sha256 or nil
+    local original_digest=result.source_archive_stamp and result.source_archive_stamp==Open.stamp(o.file)
+        and result.source_archive_sha256 or nil
     return Store.record(host.library_db,o.account,{path=path,source=o.file,book_id=o.book_id,
         chapter_uid=o.source.chapter_uid,source_file_id=o.source.identity.file_id,file_id=result.file_id,
-        bytes=result.bytes,source_hash=source_hash,archive_sha256=digest,
+        bytes=result.bytes,source_hash=source_hash,archive_sha256=digest,source_archive_sha256=original_digest,
         title=host.ui.doc_props and host.ui.doc_props.title or ''})
 end
 
@@ -55,11 +58,13 @@ local function verify(value,deep,account)
         if not records then return end
     end
     local chapters=Fetch.downloaded(value,deep)
-    if not chapters or deep and not Isolation.check(value.source,value.path,nil,nil,nil,value.source_hash)
+    if not chapters or deep and not (Isolation.check(value.source,value.path,nil,nil,nil,value.source_hash)
+        and (not value.source_alias or Isolation.check(value.source_alias,value.path,nil,nil,nil,value.source_hash)))
         or Open.stamp(value.path)~=stamp then return end
     return {path=value.path,stamp=stamp,row=value.row,file_id=value.file_id,source=value.source,
         source_file_id=value.source_file_id,book_id=value.book_id,chapter_uid=value.chapter_uid,
-        title=value.title,chapters=chapters,source_hash=value.source_hash,relocated=value.relocated,records=records}
+        title=value.title,chapters=chapters,source_hash=value.source_hash,source_alias=value.source_alias,
+        relocated=value.relocated,records=records}
 end
 
 function M.verify_relocated(value,account)
@@ -112,7 +117,7 @@ local function selection(host,account,selected)
 end
 
 local function relocation(host,account,expected,path)
-    if not Isolation.epub_directory(path) or path==expected.path or path==expected.source
+    if not Isolation.epub_directory(path) or path==expected.path or path==expected.source or path==expected.source_alias
         or not missing(expected.path) then return end
     local registered,known
     if not Store.visit(host.library_db,account,nil,expected.path,function(value) registered=value end)
@@ -138,6 +143,7 @@ local function destination_current(copy,account)
         and Open.stamp(copy.path)==copy.stamp
         and Isolation.destination_records(copy,account,copy.records)
         and Isolation.check(copy.source,copy.path,nil,nil,nil,copy.source_hash)
+        and (not copy.source_alias or Isolation.check(copy.source_alias,copy.path,nil,nil,nil,copy.source_hash))
 end
 
 function M.open_verified(host,account,scope,copy,context_current)

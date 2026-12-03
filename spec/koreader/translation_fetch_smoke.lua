@@ -550,6 +550,61 @@ if offline_process then
     assert(plugin._translation_mode=='bilingual' and doc:getCurrentPage()==copy_page
         and reader.annotation.annotations[1].page==copy_bookmark and bytes(path)==original and bytes(copy)==bytes(wrong) and calls==0,
         'reopening a moved translation from the original lost its own page, bookmark or language')
+    local original_notes=assert(Doc:findSidecarFile(path))
+    local original_notes_bytes=bytes(original_notes)
+    local moved_original=folder..'/Original moved.epub'
+    local modified_original=folder..'/Original changed.epub'
+    local occupied_original=folder..'/Original conflicting notes.epub'
+    local original_folder=Doc:getSidecarDir(moved_original,'doc')
+    assert(fs.mkdir(original_folder))
+    write(original_folder..'/'..Doc.getSidecarFilename(moved_original),original_notes_bytes)
+    write(modified_original,original:sub(1,-2)..string.char((original:byte(-1)+1)%256))
+    write(occupied_original,original)
+    local occupied_records=Doc:open(occupied_original)
+    occupied_records:saveSetting('last_xpointer','a different local reading record')
+    assert(occupied_records:flush())
+    local occupied_sidecar=assert(Doc:findSidecarFile(occupied_original))
+    local occupied_bytes=bytes(occupied_sidecar)
+    assert(os.rename(path,moved_original))
+    local function original_picker()
+        back()
+        local missing_prompt=assert(UIManager:getTopmostVisibleWidget())
+        assert(missing_prompt.text==tr('The original book is unavailable or has changed.') and type(missing_prompt.ok_callback)=='function',
+            'a missing original with full proof had no recovery option')
+        missing_prompt.ok_callback()
+        local original_chooser=assert(UIManager:getTopmostVisibleWidget())
+        original_chooser:changeToPath(folder)
+        return original_chooser
+    end
+    picker=original_picker()
+    UIManager:forceRePaint();Device.screen:shot(evidence..'/translation-fetch-moved-original-chooser.png')
+    local original_confirm=picker.onConfirm
+    UIManager:close(picker);original_confirm(moved_original)
+    pump(function() return not plugin._cached_chapter_open end)
+    assert(reader==Reader.instance and doc:getCurrentPage()==copy_page,'a closed chooser opened the moved original')
+    for _,candidate in ipairs({modified_original,occupied_original}) do
+        picker=original_picker();pick(picker,candidate)
+        pump(function()
+            local info=UIManager:getTopmostVisibleWidget()
+            return info and info.text==tr('The selected file could not be verified as the moved original.')
+        end,8)
+        assert(reader==Reader.instance and doc:getCurrentPage()==copy_page and bytes(occupied_sidecar)==occupied_bytes)
+        clean()
+    end
+    picker=original_picker();pick(picker,moved_original)
+    pump(function() return Reader.instance and Reader.instance.document.file==moved_original end,8)
+    adopt(Reader.instance)
+    assert(require('weread.lib.local_export').in_local_resume(plugin) and doc:getCurrentPage()>1
+        and reader.annotation.annotations[1].page==bookmark and bytes(moved_original)==original
+        and bytes(original_notes)==original_notes_bytes and calls==0,'moved original lost its bookmark or local-only state')
+    reader:onClose(false)
+    open(relocated)
+    assert(plugin._translation_mode=='bilingual' and reader.annotation.annotations[1].page==copy_bookmark,
+        'opening the original modified the translation or its reading records')
+    back()
+    pump(function() return Reader.instance and Reader.instance.document.file==moved_original end,8)
+    adopt(Reader.instance)
+    assert(reader.annotation.annotations[1].page==bookmark and calls==0,'reopening the translation lost its new original path')
     local out=assert(io.open(evidence..'/translation-fetch-offline.json','w'));out:write(require('json').encode{result='PASS',new_process=true,
         original_bookmark_preserved=true,translated_copy_opened=true,bilingual_mode_retained=true,network_requests=0,
         return_from_copy=true,missing_or_changed_original_preserved_page=true,foreign_account_excluded=true,
@@ -559,7 +614,8 @@ if offline_process then
         local_handoffs=true,original_pending_position_preserved=true,close_upload_attempts=attempts,busy_sync_preserved=true,
         active_copy_reader_preserved=true,replacement_reopened=true,moved_copy_relinked=true,
         original_shortcut_reopened_moved_copy=true,
-        original_shortcut_refused_altered_and_ambiguous_copy=true});out:close()
+        original_shortcut_refused_altered_and_ambiguous_copy=true,
+        moved_original_relinked=true,moved_original_refused_altered_and_foreign_records=true});out:close()
     reader:onClose(false);print('PASS: new-process offline translation return, same-reader reuse, replacement, bookmark, and account guard');return
 end
 open(path)

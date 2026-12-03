@@ -12,8 +12,16 @@ package.loaded['weread.lib.position_source']={document_metadata=function() retur
 package.loaded['weread.lib.source_dom']={member=function() return {render_path='OEBPS/chapter.xhtml'} end}
 package.loaded['weread.lib.source_context']={location=function() return clone(state.location) end,
     same_location=function(a,b) return a.xpointer==b.xpointer and a.page==b.page end}
-package.preload['libs/libkoreader-lfs']=function() return {symlinkattributes=function(path)
-    return path=='/book/original.epub' and clone(state.stat) or path=='/book/output.epub' and clone(state.copy_stat or {mode='file',size=0,ino=2,dev=1,modification=1}) end} end
+package.preload['libs/libkoreader-lfs']=function()
+    local function attributes(path,field)
+        local value=path=='/book/original.epub' and clone(state.stat)
+            or path=='/book/output.epub' and clone(state.copy_stat or {mode='file',size=0,ino=2,dev=1,modification=1})
+        if not value then return end
+        value.change=value.modification
+        return field and value[field] or value
+    end
+    return {symlinkattributes=attributes,attributes=attributes}
+end
 package.loaded['weread.lib.book_operation']={prepare=function() if state.lock_failed then return nil end;return {release=function() state.released=state.released+1 end} end}
 package.loaded['weread.lib.notes_export_file']={create=function(_directory,_title,format)
     if state.output_failed then return nil end

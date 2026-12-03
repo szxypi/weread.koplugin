@@ -2236,6 +2236,7 @@ local zh = {
     ["No linked local originals."] = "没有本机原文件关联。",
     ["The original was saved at:\n\n%1\n\nIf you moved it, select its new location. For a replacement file, link it from the book details."] = "原文件此前保存在：\n\n%1\n\n如果文件已移动，请选择新位置。若已更换文件，请从书籍详情重新关联。",
     ["Find moved original"] = "查找移走的原文件",
+    ["Choose the moved original EPUB"] = "选择移走的原书 EPUB",
     ["The selected file could not be verified as the moved original."] = "无法确认所选文件是移走的原文件。",
     ["The local file association changed or could not be updated."] = "本机文件关联已变更或无法更新。",
     ["Could not read linked local originals."] = "无法读取本机原文件关联。",
