@@ -10,6 +10,8 @@ local function write(value) local f=assert(io.open(path,'wb'));assert(f:write(va
 write('synthetic content')
 local Model=require('weread.lib.personal_upload');local input=assert(Model.capture(path))
 local file=assert(Model.open_file(input));assert(file:read(65536)=='synthetic content');assert(file:read(65536)==nil)
+assert(file:seek('set',10)==10 and file:read(65536)=='content')
+assert(not file:seek('set',4096) and file:seek('set',0)==0 and file:read(65536)=='synthetic content')
 assert(file:seek()==0 and file:read(65536)=='synthetic content');file:close()
 assert(os.rename(path,path..'.old'));assert(ffi.C.symlink(path..'.old',path)==0)
 assert(not Model.open_file(input),'replacement symlink was followed')

@@ -78,6 +78,13 @@ function M.resolve(settings,path,library)
             or path:find('/%./') or path:find('/%.%./') then fail() end
         selected.input=Records.capture(settings,selected.book,selected.article,path)
         if not selected.input then fail() end
+        if selected.input.read_only then
+            local scope=library and settings:get_auth_scope()
+            local account=scope and library:accountKey()
+            if not account or not settings:auth_scope_matches(scope)
+                or not require('weread.lib.mp_saved_article_store').has(library,account,
+                    selected.book.book_id or selected.book.bookId,selected.input.key) then fail() end
+        end
     end
     return selected
 end

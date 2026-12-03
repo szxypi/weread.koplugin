@@ -1,7 +1,9 @@
 -- Cache management remains usable offline; refresh delegates to the existing worker.
 local Content=require('weread.lib.content')
+local Downloads=require('weread.lib.mp_saved_article_store')
 local Identity=require('weread.lib.mp_cache_identity')
 local Versions=require('weread.lib.mp_cache_versions')
+local Open=require('weread.ui.cached_chapter_open')
 local UIManager=require('ui/uimanager')
 local Util=require('weread.lib.plugin_util')
 local _,T=Util.tr,Util.T
@@ -14,6 +16,7 @@ local function own(host,key,widget)
     if widget then
         local on_close=widget.onCloseWidget
         widget.onCloseWidget=function(instance,...)
+            Open.cancel(host,instance)
             if host[key]==instance then host[key]=nil end
             if on_close then return on_close(instance,...) end
         end
@@ -21,25 +24,37 @@ local function own(host,key,widget)
 end
 function M.cancel(host)
     require('weread.ui.mp_record_recovery').cancel(host)
+    if host._mp_independent_versions then Open.cancel(host,host._mp_independent_versions) end
     for _i,key in ipairs({'_mp_refresh_confirmation','_mp_versions_menu','_mp_actions_menu','_mp_cache_picker'}) do close(host,key) end
 end
 local function scope(host,book)
-    local record=host.settings:get('books',{})[book.book_id or book.bookId]
+    local id=book.book_id or book.bookId
+    local record
+    if host.settings.get_book then record=host.settings:get_book(id) else record=host.settings:get('books',{})[id] end
     return {account=host.library_db and host.library_db:accountKey() or false,epoch=host.discovery_epoch or 0,
+        settings=host.settings,library=host.library_db or false,auth_epoch=host.settings:get('auth_epoch',0),
+        ui=host.ui or false,
         document=host.ui and host.ui.document or false,file=host.ui and host.ui.document and host.ui.document.file or false,
         session=host._reader_session_gen or false,cache=host.settings.cache_dir or false,record=record and record.cache_dir or false,
-        root=Content.book_resolved_dir(host.settings,book.book_id or book.bookId,book)}
+        root=Content.book_resolved_dir(host.settings,id,book)}
 end
-local function current(host,owner,book)
+local function current(host,owner,book,closed)
+    if host._weread_suspended then return false end
     local now=scope(host,book)
-    for key,value in pairs(owner) do if now[key]~=value then return false end end
+    for key,value in pairs(owner) do
+        if now[key]~=(key=='epoch' and closed and value+1 or value) then return false end
+    end
     return true
 end
-local function source(host,book,article)
+local function source(host,book,article,complete)
     local key=Identity.key(book,article);if not key then return nil end
     local path,kind=Content.mp_article_cached_path(host.settings,book,article)
     local info=path and require('libs/libkoreader-lfs').symlinkattributes(path)
     if not info or info.mode~='file' then return nil end
+    if complete and kind~='legacy' then
+        local root=Content.book_resolved_dir(host.settings,book.book_id or book.bookId,book)
+        if not Versions.current_readable(root,key,path) then return nil end
+    end
     return {path=path,info=info,key=key,kind=kind}
 end
 local function unchanged(host,book,article,saved)
@@ -47,6 +62,65 @@ local function unchanged(host,book,article,saved)
     return ok and now and now.path==saved.path and now.key==saved.key and Versions.same(now.info,saved.info)
 end
 local function failed(host) host:showInfo(_('The saved article changed or is unavailable. Reopen its article list and try again.')) end
+
+local function independent_history(host,book,article,owner)
+    local id=book.book_id or book.bookId
+    local key=Identity.key(book,article)
+    local auth=host.settings.get_auth_scope and host.settings:get_auth_scope()
+    if not auth or not owner.account or not key or not Versions.may_have_versions(owner.root,key) then
+        failed(host);return false
+    end
+    local function scoped(closed)
+        return current(host,owner,book,closed) and host.settings:auth_scope_matches(auth)
+            and Identity.key(book,article)==key
+    end
+    local function available()
+        return Downloads.has(host.library_db,owner.account,id,key)
+    end
+    local picker=host._mp_cache_picker
+    local page=picker and picker.page
+    local token=picker or {}
+    local function checking()
+        return host._mp_independent_versions==token and host._mp_cache_picker==picker
+            and (not picker or picker.page==page) and scoped()
+    end
+    local function clear()
+        if host._mp_independent_versions==token then host._mp_independent_versions=nil end
+    end
+    if host._mp_independent_versions then Open.cancel(host,host._mp_independent_versions) end
+    host._mp_independent_versions=token
+    return Open.start(host,token,checking,function()
+        if scoped() and available() then return Versions.list_independent(owner.root,key) end
+    end,function(entries)
+        clear()
+        if not entries or #entries==0 then failed(host);return end
+        local rows,menu={}
+        for index,entry in ipairs(entries) do
+            rows[index]={text=T(_('Version %1 · %2'),index,os.date('%Y-%m-%d %H:%M',entry.info.modification)),
+                mandatory=_('Saved copy'),callback=function()
+                    if host._mp_versions_menu~=menu or menu:getPageNumber(index)~=menu.page or not scoped() then return end
+                    if not Versions.matches_independent(entry) or not available() then failed(host);return end
+                    local function guard(closed)
+                        if scoped(closed) and (closed or host._mp_versions_menu==menu)
+                            and Versions.matches_independent(entry) and available() then return true end
+                        if scoped(closed) then failed(host) end
+                        return false
+                    end
+                    return require('weread.ui.mp_record_recovery').open(host,book,article,entry.path,{
+                        independent=entry,
+                        context_valid=function() return guard(false) end,
+                        open_file=function(selected)
+                            if selected~=entry.path then failed(host);return false end
+                            return require('weread.ui.mp_reader_saved').open_and_remember(host,book,article,selected,guard)
+                        end,
+                    })
+                end}
+        end
+        close(host,'_mp_versions_menu');menu=host:showList(_('Saved versions'),rows,nil,{
+            subtitle=_('Current version unavailable. Choose a saved copy.'),
+        });own(host,'_mp_versions_menu',menu)
+    end,{cleanup=clear,max_bytes=512*1024,message=_('Checking saved article versions…\nTap or press a key to cancel.')})
+end
 function M.refresh(host,book,article)
     local ok,saved=pcall(source,host,book,article)
     if not ok or not saved then failed(host);return false end
@@ -66,13 +140,13 @@ function M.refresh(host,book,article)
     close(host,'_mp_refresh_confirmation');own(host,'_mp_refresh_confirmation',dialog);UIManager:show(dialog);return true
 end
 function M.history(host,book,article)
-    local ok,saved=pcall(source,host,book,article)
-    if not ok or not saved then failed(host);return false end
     local owner=scope(host,book)
+    local ok,saved=pcall(source,host,book,article,true)
+    if not ok or not saved then return independent_history(host,book,article,owner) end
     local listed,entries=pcall(Versions.list,owner.root,saved.key)
     -- A legacy title cache may be the only saved version, or coexist with new ones.
     if not listed or not entries then
-        if saved.kind=='legacy' then entries={} else failed(host);return false end
+        if saved.kind=='legacy' then entries={} else return independent_history(host,book,article,owner) end
     end
     local legacy=Content.mp_article_legacy_path(host.settings,book,article)
     local catalog=book.mp_articles or (host.settings:get('books',{})[book.book_id or book.bookId] or {}).mp_articles
@@ -100,9 +174,9 @@ function M.history(host,book,article)
     close(host,'_mp_versions_menu');menu=host:showList(_('Saved versions'),rows);own(host,'_mp_versions_menu',menu);return true
 end
 function M.show(host,book,article)
-    local ok,saved=pcall(source,host,book,article)
-    if not ok or not saved then failed(host);return false end
     local owner=scope(host,book);local menu
+    local ok,saved=pcall(source,host,book,article,true)
+    if not ok or not saved then return independent_history(host,book,article,owner) end
     local function action(fn)
         return function()
             if host._mp_actions_menu~=menu or not current(host,owner,book) then return end
@@ -113,7 +187,11 @@ function M.show(host,book,article)
     local rows={
         {text=_('Read cached article'),callback=action(function() require('weread.ui.mp_record_recovery').open(host,book,article,saved.path) end)},
         {text=_('Refresh article'),callback=action(function() M.refresh(host,book,article) end)},
-        {text=_('Saved versions'),callback=action(function() M.history(host,book,article) end)},
+        {text=_('Saved versions'),callback=function()
+            if host._mp_actions_menu==menu and current(host,owner,book) and Identity.key(book,article)==saved.key then
+                M.history(host,book,article)
+            end
+        end},
         {text=_('Export cached article'),callback=action(function() host:showMPArticleExport(book,article) end)},
         {text=_('Clean article cache'),callback=action(function() require('weread.ui.mp_cache_cleanup').show(host,book,article) end)},
         {text=_('Recover reading records'),select_enabled=true,
@@ -124,14 +202,33 @@ end
 function M.list(host,book,articles)
     host:closeWeReadUI()
     local owner=scope(host,book);local rows,seen,menu={},{},nil
+    local registered
     for index,article in ipairs(articles or {}) do
         if index>1000 then break end
         local ok,saved=pcall(source,host,book,article)
-        if ok and saved and not seen[saved.key] then
-            seen[saved.key]=true
-            rows[#rows+1]={text=article.title or _('Article'),mandatory=saved.kind=='legacy' and _('Legacy cache') or '',callback=function()
-                if host._mp_cache_picker==menu and current(host,owner,book) then M.show(host,book,article) end
-            end}
+        local key=Identity.key(book,article)
+        if key and not seen[key] then
+            if (not ok or not saved) and Versions.may_have_versions(owner.root,key) then
+                if not registered then
+                    registered={}
+                    local id=book.book_id or book.bookId
+                    local groups=Downloads.list(host.library_db,owner.account,id)
+                    for _,row in ipairs(groups and groups[id] and groups[id].articles or {}) do
+                        local saved_key=Identity.key(book,row)
+                        if saved_key then registered[saved_key]=true end
+                    end
+                end
+            end
+            local ordinary=ok and saved
+            if ordinary or registered and registered[key] and Versions.may_have_versions(owner.root,key) then
+                seen[key]=true
+                local label=ordinary and (saved.kind=='legacy' and _('Legacy cache') or '') or _('Saved versions')
+                rows[#rows+1]={text=article.title or _('Article'),mandatory=label,callback=function()
+                    if host._mp_cache_picker==menu and current(host,owner,book) and Identity.key(book,article)==key then
+                        M.show(host,book,article)
+                    end
+                end}
+            end
         end
     end
     if #rows==0 then host:showInfo(_('No cached articles.'));return false end

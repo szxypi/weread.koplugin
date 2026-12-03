@@ -145,7 +145,7 @@ function M.show(host,book,article,path,automatic,options)
         return require('weread.ui.mp_reader_saved').open_and_remember(host,book,article,selected)
     end
     local captured,input=pcall(Model.capture,host.settings,book,article,path)
-    if not captured or not input then failed(host);return false end
+    if not captured or not input or input.read_only then failed(host);return false end
     local frozen,rows=pcall(Model.freeze,input)
     if not frozen then failed(host);return false end
     local prior=scope(host,book);local store=Store.new(host.settings,prior.account)
@@ -196,8 +196,15 @@ function M.show(host,book,article,path,automatic,options)
 end
 function M.open(host,book,article,path,options)
     if not external_current(options) then return false end
-    local ok,input,reason=pcall(Model.capture,host.settings,book,article,path)
+    local ok,input,reason=pcall(Model.capture,host.settings,book,article,path,options and options.independent)
     if not ok then failed(host);return false end
+    if input and input.read_only then
+        local auth=host.settings:get_auth_scope()
+        local library=host.library_db
+        if not library or not auth or not host.settings:auth_scope_matches(auth)
+            or not require('weread.lib.mp_saved_article_store').has(library,library:accountKey(),
+                book.book_id or book.bookId,input.key) then failed(host);return false end
+    end
     if reason=='legacy' or input and input.stamped and not input.legacy then
         if options and options.open_file then options.open_file(path)
         else require('weread.ui.mp_reader_saved').open_and_remember(host,book,article,path) end

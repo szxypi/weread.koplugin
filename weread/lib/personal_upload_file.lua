@@ -25,7 +25,12 @@ function M.open(input)
         if count==0 then return nil end
         return ffi.string(buffer,count)
     end
-    function obj:seek() return self.fd and ffi.C.lseek(self.fd,0,0)==0 and 0 or nil end
+    function obj:seek(whence,offset)
+        offset=offset or 0
+        if self.fd and (whence==nil or whence=='set') and type(offset)=='number'
+            and offset>=0 and offset<=descriptor.size and offset%1==0
+            and ffi.C.lseek(self.fd,offset,0)==offset then return offset end
+    end
     function obj:close() if self.fd then ffi.C.close(self.fd);self.fd=nil end end
     return obj
 end

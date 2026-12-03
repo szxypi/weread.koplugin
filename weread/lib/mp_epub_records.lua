@@ -79,20 +79,33 @@ function M.header(raw,key,expected_nonce)
     end)
     return ok and nonce or nil
 end
+local function directory_trailer(tail,size)
+    local found
+    for at=#tail-21,1,-1 do
+        if tail:sub(at,at+3)=='PK\5\6' and at+21+u16(tail,at+20)==#tail then found=at;break end
+    end
+    if not found then return end
+    local end_at=size-#tail+found-1;local eocd=tail:sub(found)
+    local count,central_size,central=u16(eocd,11),u32(eocd,13),u32(eocd,17)
+    if u16(eocd,5)~=0 or u16(eocd,7)~=0 or u16(eocd,9)~=count or count<2 or count>M.MAX_ENTRIES
+        or central_size>M.MAX_CENTRAL or central+central_size~=end_at then return end
+    return count,central_size,central,end_at
+end
+
+-- A cheap truncation check for a current version. Full recovery also opens
+-- the ZIP container before presenting it as a separately readable copy.
+function M.valid_trailer(tail,size)
+    return directory_trailer(tail,size)~=nil
+end
+
 -- reader(offset, count) must return exactly count bytes from a bounded source.
 -- Offsets and patch ranges are zero-based. Never extract entries to disk.
 function M.plan(read,size,key,nonce)
     if not integer(size,M.MAX_ARCHIVE) or size<22 then fail() end
     local marker=identity(key,nonce)
-    local length=math.min(size,65557);local tail=read(size-length,length);local found
-    for at=#tail-21,1,-1 do
-        if tail:sub(at,at+3)=='PK\5\6' and at+21+u16(tail,at+20)==#tail then found=at;break end
-    end
-    if not found then fail() end
-    local end_at=size-length+found-1;local eocd=tail:sub(found)
-    local count,central_size,central=u16(eocd,11),u32(eocd,13),u32(eocd,17)
-    if u16(eocd,5)~=0 or u16(eocd,7)~=0 or u16(eocd,9)~=count or count<2 or count>M.MAX_ENTRIES
-        or central_size>M.MAX_CENTRAL or central+central_size~=end_at then fail() end
+    local length=math.min(size,65557)
+    local count,central_size,central,end_at=directory_trailer(read(size-length,length),size)
+    if not count then fail() end
     local raw=read(central,central_size);local entries,seen,total,at={}, {},0,1
     for _i=1,count do
         if raw:sub(at,at+3)~='PK\1\2' then fail() end

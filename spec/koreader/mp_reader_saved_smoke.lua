@@ -131,6 +131,11 @@ local function expect_adjacent_notice(reader,direction,message)
     assert(Reader.instance==reader and reader:getCurrentPage()==page and reader.document:getXPointer()==point)
     UI:close(UI:getTopmostVisibleWidget())
 end
+local recovery_id='MP_WXS_990088'
+local recovery_article={reviewId='independently-saved-article',title='合成旧版恢复文章'}
+local recovery_old='article-0000000000000006.html'
+local recovery_new='article-0000000000000007.html'
+local recovery_epub_nonce='0000000000000005'
 if os.getenv('WEREAD_TEST_REOPEN_ARTICLE_RECENT')=='1' then
     local FM=require('apps/filemanager/filemanager')
     FM:showFiles(home)
@@ -301,6 +306,93 @@ if os.getenv('WEREAD_TEST_REOPEN_ARTICLE_RECENT')=='1' then
     expect_location(adjacent_first):onClose(false)
     assert(network[0]==0)
     print('PASS: fresh process navigates from a retained article to the preceding saved page and bookmark')
+
+    local FS=require('libs/libkoreader-lfs')
+    local damaged=read_location('damaged-article')
+    local parent=assert(damaged.path:match('^(.*)/[^/]+$'))
+    local selector=parent..'/current'
+    local function read(path)
+        local file=assert(io.open(path,'rb'));local raw=assert(file:read('*a'));assert(file:close());return raw
+    end
+    local function write(path,raw)
+        local file=assert(io.open(path,'wb'));assert(file:write(raw));assert(file:close())
+    end
+    local function open_saved_versions(count)
+        FM:showFiles(home)
+        shelf=assert(FM.instance.weread)
+        local recovery_book=assert(shelf.settings:get_book(recovery_id))
+        local catalog=assert(shelf:showMPArticleList(recovery_book,recovery_book.mp_articles))
+        local action
+        for _,item in ipairs(catalog.item_table) do
+            if item.text==tr('Article cache and versions') then action=item;break end
+        end
+        assert(action,'native article version management toolbar is missing')
+        catalog:onGotoPage(catalog:getPageNumber(action.idx));catalog:onMenuSelect(action)
+        local picker=assert(shelf._mp_cache_picker,'damaged current cache hid the saved article from version management')
+        assert(#picker.item_table==1 and picker.item_table[1].text==recovery_article.title)
+        picker:onMenuSelect(picker.item_table[1])
+        pump(function() return not shelf._cached_chapter_open end)
+        local versions_menu=assert(shelf._mp_versions_menu,'damaged current cache prevented choosing other saved versions')
+        assert(#versions_menu.item_table==count,'invalid managed version leaked into the picker')
+        assert(versions_menu.subtitle==tr('Current version unavailable. Choose a saved copy.'))
+        assert(not Reader.instance,'damage automatically selected another version')
+        return versions_menu,versions_menu.item_table[count]
+    end
+    assert(read(selector)=='truncated selector')
+    local versions_menu,entry=open_saved_versions(3)
+    local original_account_key=shelf.library_db.accountKey
+    shelf.library_db.accountKey=function() return 'another-account' end
+    entry.callback()
+    assert(not Reader.instance,'stale version escaped its account')
+    shelf.library_db.accountKey=original_account_key
+    UI:close(versions_menu);entry.callback()
+    assert(not Reader.instance,'closed version picker reopened a file')
+
+    versions_menu,entry=open_saved_versions(3)
+    local original_version=damaged.path..'.original'
+    assert(os.rename(damaged.path,original_version));write(damaged.path,read(original_version))
+    versions_menu:onMenuSelect(entry)
+    assert(not Reader.instance,'replaced version reopened saved reading records')
+    assert(os.rename(original_version,damaged.path));UI:close(UI:getTopmostVisibleWidget())
+
+    versions_menu,entry=open_saved_versions(3)
+    local close_we_read=shelf.closeWeReadUI
+    shelf.closeWeReadUI=function(self)
+        self.closeWeReadUI=close_we_read
+        close_we_read(self)
+        assert(os.rename(damaged.path,original_version));write(damaged.path,read(original_version))
+    end
+    versions_menu:onMenuSelect(entry)
+    assert(not Reader.instance,'a version replaced during the last UI handoff acquired the old reading page')
+    assert(os.rename(original_version,damaged.path));UI:close(UI:getTopmostVisibleWidget())
+
+    versions_menu,entry=open_saved_versions(3)
+    versions_menu:onMenuSelect(entry)
+    expect_location(damaged):onClose(false)
+    assert(read(selector)=='truncated selector')
+
+    local selector_contents='weread-mp-current-v1\n'..recovery_new..'\n'
+    local current_path=parent..'/'..recovery_new
+    write(selector,selector_contents)
+    local body=read(current_path)
+    write(current_path,body:sub(1,#body-16))
+    versions_menu,entry=open_saved_versions(2)
+    versions_menu:onMenuSelect(entry)
+    expect_location(damaged):onClose(false)
+    assert(read(selector)==selector_contents and read(current_path)==body:sub(1,#body-16))
+
+    assert(os.remove(current_path))
+    versions_menu,entry=open_saved_versions(2)
+    versions_menu:onMenuSelect(entry)
+    expect_location(damaged):onClose(false)
+    assert(read(selector)==selector_contents and not FS.symlinkattributes(current_path))
+
+    assert(os.remove(selector))
+    versions_menu=open_saved_versions(2)
+    versions_menu:onMenuSelect(versions_menu.item_table[1])
+    expect_location(read_location('damaged-article-epub')):onClose(false)
+    assert(not FS.symlinkattributes(selector) and network[0]==0,'explicit saved version changed current or fetched data')
+    print('PASS: corrupt or absent current selection opens only an explicit intact previous article, with its exact native page and bookmark')
     os.exit(0)
 end
 settings:set('account', {user_vid='900000',login_method='qr'})
@@ -1189,6 +1281,47 @@ pump(function() return Reader.instance and Reader.instance.document.file==remain
 remember_location('imported',Reader.instance,3)
 Reader.instance:onClose(false)
 assert(os.remove(remaining_head.selector.path) and os.remove(imported_path))
+do
+    FM:showFiles(home)
+    shelf=assert(FM.instance.weread)
+    local recovery={book_id=recovery_id,title='合成损坏缓存公众号',mp_articles={recovery_article}}
+    recovery.cache_dir=Content.book_resolved_dir(shelf.settings,recovery_id,recovery)
+    local records=shelf.settings:get('books',{});records[recovery_id]=recovery
+    shelf.settings:set('books',records);shelf.settings:flush()
+    local key=assert(Identity.key(recovery,recovery_article))
+    local parent=assert(Identity.prepare(recovery.cache_dir,key)):match('^(.*)/[^/]+$')
+    local old_path=parent..'/'..recovery_old
+    local old_body=string.rep('<p>SYNTHETIC PREVIOUS ARTICLE ORIGINAL PAGE</p>',140)
+    write(old_path,Content.render_mp_article_html(recovery_article,old_body,key,'0000000000000006'))
+    write(parent..'/'..recovery_new,Content.render_mp_article_html(recovery_article,'<p>SYNTHETIC NEW ARTICLE</p>',key,'0000000000000007'))
+    write(parent..'/article-0000000000000008.html',Content.render_mp_article_html(recovery_article,'<p>OTHER ACCOUNT</p>',
+        string.rep('a',64),'0000000000000008'))
+    assert(lfs.touch(old_path,1700000000,1700000000))
+    local ExportFile=require('weread.lib.notes_export_file')
+    local plain=assert(ExportFile.create(parent,'article-source','epub'))
+    local archived=require('weread.lib.mp_export').write({path=old_path,identity=lfs.symlinkattributes(old_path),
+        book=recovery,article=recovery_article},plain,{})
+    assert(archived.ok and plain:accept(archived.bytes))
+    local source_info=lfs.symlinkattributes(plain.path)
+    local plan=Epub.inspect(plain.path,source_info,key)
+    local temporary=assert(ExportFile.create(parent,'article-stamped','epub'))
+    local stamped=Epub.write({path=plain.path,info=source_info,key=key},temporary,recovery_epub_nonce,plan.source_sha256)
+    local saved_epub=parent..'/article-'..recovery_epub_nonce..'.epub'
+    assert(stamped.ok and temporary:accept(stamped.bytes) and os.rename(temporary.path,saved_epub))
+    assert(os.remove(plain.path) and lfs.touch(saved_epub,1800000000,1800000000))
+    assert(registered.record(shelf.library_db,shelf.library_db:accountKey(),recovery,recovery_article,key))
+    assert(versions.publish(assert(versions.capture(recovery.cache_dir,key)),recovery_new))
+    shelf:openFile(old_path)
+    pump(function() return Reader.instance and Reader.instance.document.file==old_path end)
+    remember_location('damaged-article',Reader.instance,3)
+    Reader.instance:onClose(false)
+    FM:showFiles(home)
+    assert(FM.instance.weread):openFile(saved_epub)
+    pump(function() return Reader.instance and Reader.instance.document.file==saved_epub end)
+    remember_location('damaged-article-epub',Reader.instance,4)
+    Reader.instance:onClose(false)
+    write(parent..'/current','truncated selector')
+end
 assert(network[0]==0)
 print('PASS: the offline reader kept its exact page after same-path HTML, legacy HTML and EPUB replacements')
 print('PASS: page navigation cancels stale searches, account scans, article opens and export intent; offline workers made zero requests')

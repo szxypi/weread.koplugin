@@ -23,6 +23,7 @@ local function capture_target(root,key)
     return false,container or false
 end
 local function target_matches(input)
+    if input.read_only then return Versions.matches_independent(input.read_only) end
     if input.snapshot then return Versions.matches(input.snapshot) end
     if not input.legacy then return false end
     local snapshot,container=capture_target(input.root,input.key)
@@ -38,12 +39,13 @@ local function read(path,max,expected)
     if not raw or #raw>max or #raw~=info.size or not Versions.same(info,fs().symlinkattributes(path)) then fail() end
     return raw,info
 end
-function M.capture(settings,book,article,path)
+function M.capture(settings,book,article,path,independent)
     local key=Identity.key(book,article);if not key then fail() end
     local root=Content.book_resolved_dir(settings,book.book_id or book.bookId,book)
     if type(root)~='string' then fail() end;root=root:gsub('/+$','')
     local base=Identity.path(root,key);if not base or type(path)~='string' then fail() end
     if path:sub(1,#root+13)~=root..'/mp-articles/' then
+        if independent then fail() end
         local legacy=Content.mp_article_legacy_path(settings,book,article)
         if path~=legacy and path~=legacy:gsub('%.html$','.epub') then fail() end
         local id=book.book_id or book.bookId
@@ -65,7 +67,14 @@ function M.capture(settings,book,article,path)
             catalog_origin=stored~=nil and 'stored' or 'provided',epub=epub}
     end
     if not Versions.contains(root,key,path) then fail() end
-    local snapshot=Versions.capture(root,key);if not snapshot then fail() end
+    local snapshot=not independent and Versions.capture(root,key)
+    if not snapshot then
+        local exact=independent or Versions.capture_independent(root,key,path)
+        if exact and (exact.root~=root or exact.key~=key or exact.path~=path
+            or not Versions.matches_independent(exact)) then fail() end
+        if not exact then fail() end
+        return {root=root,key=key,path=path,info=exact.info,read_only=exact,epub=exact.epub and true or nil,stamped=true}
+    end
     if path:match('%.epub$') then
         return {root=root,key=key,path=path,info=fs().symlinkattributes(path),snapshot=snapshot,epub=true,stamped=true}
     end
@@ -148,6 +157,7 @@ function M.prepare(store,input)
     return {ok=true,rows=saved,source_sha256=Crypto.sha256_hex(raw),assets=input.legacy and Assets.inspect(input,raw) or nil}
 end
 function M.write(input,stage,sha256)
+    if input.read_only then fail() end
     if input.epub then
         if stage.format~='epub' or not target_matches(input) then fail() end
         return require('weread.lib.mp_epub_records').write(input,stage.output,

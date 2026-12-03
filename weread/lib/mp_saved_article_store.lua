@@ -115,6 +115,12 @@ function M.list(library,account,id,key)
     if ok and library:accountKey()==account then return groups end
 end
 
+function M.has(library,account,id,key)
+    if not account or not id or not key then return false end
+    local groups=M.list(library,account,id,key)
+    return groups and groups[id] and #groups[id].articles==1 or false
+end
+
 -- Exact imported links can identify a saved article even before a download
 -- was registered. Callers still have to verify its on-disk identity marker.
 function M.candidates(library,account,id,key)

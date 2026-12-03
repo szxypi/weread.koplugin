@@ -43,11 +43,13 @@ function M.valid(path,key)
     if epub then return Epub.header(head,key,path:match('article%-([a-f0-9]+)%.epub$'))~=nil end
     return head:find(Identity.marker(key),1,true)~=nil
 end
-function M.contains(root,key,path)
-    local parent=directory(root,key)
-    if not parent or type(path)~='string' or path:sub(1,#parent+1)~=parent..'/' then return false end
+local function managed_name(parent,path)
+    if not parent or type(path)~='string' or path:sub(1,#parent+1)~=parent..'/' then return end
     local name=path:sub(#parent+2)
-    return (name=='article.html' or name_ok(name)) and M.valid(path,key)
+    if name=='article.html' or name_ok(name) then return name end
+end
+function M.contains(root,key,path)
+    return managed_name(directory(root,key),path) and M.valid(path,key) or false
 end
 function M.resolve(root,key)
     local parent=directory(root,key)
@@ -107,6 +109,98 @@ function M.list(root,key)
     end
     table.sort(entries,function(a,b)
         if a.current~=b.current then return a.current end
+        if a.info.modification~=b.info.modification then return a.info.modification>b.info.modification end
+        return a.path<b.path
+    end)
+    return entries
+end
+
+-- Independent reads prove the exact managed file and its own metadata ID.
+-- They never authorize replacing the current selector or copying records.
+local function readable(path,key,name,info,allow_unstamped)
+    local epub=name:match('%.epub$')~=nil
+    if not info or info.mode~='file' or info.size<1 or info.size>(epub and Epub.MAX_ARCHIVE or 4*1024*1024) then return false end
+    local file=require('weread.lib.personal_upload_file').open{path=path,identity=info}
+    if not file then return false end
+    local ok,verified=pcall(function()
+        local head=file:read(4096) or ''
+        local revision=name:match('^article%-([a-f0-9]+)%.')
+        if epub then
+            local bytes=math.min(info.size,65557)
+            if not Epub.header(head,key,revision) or not file:seek('set',info.size-bytes) then return false end
+            local tail=file:read(math.min(bytes,65536)) or ''
+            if bytes>65536 then tail=tail..(file:read(bytes-65536) or '') end
+            return #tail==bytes and Epub.valid_trailer(tail,info.size)
+        end
+        if not head:find(Identity.marker(key),1,true) then return false end
+        local stamp=head:match('<meta name="weread%-mp%-cache%-revision" content="([a-f0-9]+)"/>')
+        if stamp and (#stamp~=16 or revision and stamp~=revision) or not stamp and not allow_unstamped then return false end
+        if not file:seek('set',math.max(0,info.size-128)) then return false end
+        local tail=file:read(128) or ''
+        return tail:match('</body>%s*</html>%s*$')~=nil
+    end)
+    file:close()
+    return ok and verified and (not epub or allow_unstamped or require('weread.lib.source_archive').epub_container_readable(path)==true)
+end
+
+function M.current_readable(root,key,path)
+    local name=managed_name(directory(root,key),path)
+    if not name then return true end -- Legacy caches retain their existing route.
+    local fs=lfs()
+    local info=fs.symlinkattributes(path)
+    if not readable(path,key,name,info,true) then return false end
+    local now=fs.symlinkattributes(path)
+    return now and same(info,now) and info.change==now.change
+end
+
+function M.may_have_versions(root,key)
+    return directory(root,key)~=nil
+end
+
+local function same_directory(a,b)
+    return a and b and a.mode=='directory' and b.mode=='directory' and a.dev==b.dev and a.ino==b.ino
+end
+
+function M.matches_independent(snapshot)
+    local fs=lfs()
+    local actual=fs.symlinkattributes(snapshot.path)
+    return actual and same_directory(snapshot.root_info,fs.symlinkattributes(snapshot.root))
+        and same_directory(snapshot.container_info,fs.symlinkattributes(snapshot.root..'/mp-articles'))
+        and same_directory(snapshot.parent_info,fs.symlinkattributes(snapshot.parent))
+        and same(snapshot.info,actual) and snapshot.info.change==actual.change and (not actual.nlink or actual.nlink==1)
+end
+
+function M.capture_independent(root,key,path)
+    if type(root)~='string' or root:sub(1,1)~='/' or root:find('[%z%c]') then return end
+    root=root:gsub('/+$','')
+    if root:find('//',1,true) or (root..'/'):find('/%.%./') or (root..'/'):find('/%./') then return end
+    local parent=directory(root,key)
+    local name=managed_name(parent,path)
+    if not name then return end
+    local fs=lfs()
+    local root_info=fs.symlinkattributes(root)
+    if not root_info or root_info.mode~='directory' then return end
+    local snapshot={root=root,key=key,path=path,parent=parent,root_info=root_info,
+        container_info=fs.symlinkattributes(root..'/mp-articles'),parent_info=fs.symlinkattributes(parent),
+        info=fs.symlinkattributes(path),epub=name:match('%.epub$')~=nil}
+    if readable(path,key,name,snapshot.info) and M.matches_independent(snapshot) then return snapshot end
+end
+
+function M.list_independent(root,key)
+    local parent=directory(root,key)
+    if not parent then return end
+    local entries,count={},0
+    for name in lfs().dir(parent) do
+        count=count+1;if count>M.MAX_ENTRIES then return end
+        if name=='article.html' or name_ok(name) then
+            local entry=M.capture_independent(root,key,parent..'/'..name)
+            if entry then
+                if #entries>=M.MAX_VERSIONS then return end
+                entries[#entries+1]=entry
+            end
+        end
+    end
+    table.sort(entries,function(a,b)
         if a.info.modification~=b.info.modification then return a.info.modification>b.info.modification end
         return a.path<b.path
     end)
