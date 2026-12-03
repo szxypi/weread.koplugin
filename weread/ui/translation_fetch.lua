@@ -170,7 +170,8 @@ local function open_relocated(host,o,entry,registration,input)
         local result=copy and Fetch.saved(input,copy.path)
         if result and result.ok and result.file_id==entry.file_id and result.bytes==entry.bytes then return copy end
     end,function(copy)
-        if not copy or not Store.same(registration,relocated_entry(host,o,entry)) then
+        if type(copy)~='table' or copy.relocated~=true or copy.path~=registration.path
+            or copy.file_id~=registration.file_id or not Store.same(registration,relocated_entry(host,o,entry)) then
             host:showInfo(_('The saved translated copy is unavailable or has changed.'));return false
         end
         return Downloads.open_verified(host,o.account,o.scope,copy,active)
