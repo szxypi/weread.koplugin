@@ -219,6 +219,10 @@ if input.search_recovery then
     local unavailable=tr('Chapter list unavailable; only indexed downloads were searched.')
     assert(find_item(owner.menu,format(coverage,2,3,1)) and not find_item(owner.menu,unavailable),
         'saved catalog did not report unique chapters and the missing download')
+    local same_chapter=owner.value[1]
+    local same_chapter_row=assert(find_item(owner.menu,same_chapter.title..' · '..same_chapter.hit.context))
+    dofile(assert(arg[1])..'/spec/koreader/native_direct_search_identity_probe.lua')(
+        first,owner,same_chapter_row,pump)
     local refine=dofile(assert(arg[1])..'/spec/koreader/refine_downloaded_search_probe.lua')
     refine(host,'_native_direct_search',pump)
     Search.cancel(host)
@@ -281,7 +285,7 @@ if input.search_recovery then
     assert(active.document:isXPointerInCurrentPage(target.xpointer) and not active_host:detectWeReadBook(),
         'search did not open the matched page or granted Web position authority')
     print('WEREAD_DIRECT_SEARCH_RECOVERY='..json.encode{ok=true,network_blocked=true,catalog_scoped=true,
-        duplicate_opened=true,paged_resume=true,previous_hit_recovered=true,list_preserved=true})
+        duplicate_opened=true,paged_resume=true,previous_hit_recovered=true,list_preserved=true,open_file_preserved=true})
     os.exit(0)
 end
 if input.catalog_recovery then

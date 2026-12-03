@@ -279,7 +279,8 @@ def run_cases(runtime,server,candidate,selected):
                         continue
                     if recover_search:
                         assert frame(child,'WEREAD_DIRECT_SEARCH_RECOVERY=')==dict(ok=True,network_blocked=True,
-                            catalog_scoped=True,duplicate_opened=True,paged_resume=True,previous_hit_recovered=True,list_preserved=True)
+                            catalog_scoped=True,duplicate_opened=True,paged_resume=True,previous_hit_recovered=True,list_preserved=True,
+                            open_file_preserved=True)
                         print(f'PASS: offline {mode.rsplit("_",1)[1].upper()} search, batch resume, and old result recovery at {width}x{height}',flush=True)
                     elif recover_catalog:
                         assert frame(child,'WEREAD_DIRECT_CATALOG_RECOVERY=')==dict(ok=True,network_blocked=True,

@@ -14,8 +14,11 @@ local alternate={book_id='42',chapter_uid='37',book_version=1,copy=1}
 local hit={chapter_uid='37',file_id=file_id,byte=4,anchor={co=2,text='long enough anchor',point_offset=1,
     point_unit='unicode_scalars',basis='filtered_xhtml_utf16'}}
 local path='/tmp/native-reader-v1/target.epub'
-local verified_copy={path=path,file_id=file_id}
-local verified_alternate={path='/tmp/native-reader-v1/alternate.epub',file_id=file_id}
+local verified_copy={path=path,file_id=file_id,open_snapshot={archive='verified'}}
+local verified_alternate={path='/tmp/native-reader-v1/alternate.epub',file_id=file_id,open_snapshot={archive='verified'}}
+package.preload['weread.ui.cached_chapter_open']=function() return {
+    active_file_stamp=function(host,file) if host.ui.document.file==file then return host.active_archive end end,
+} end
 local available_alternate
 local function selected_file(chapter)
     return chapter==entry and verified_copy or chapter==alternate and verified_alternate
@@ -70,7 +73,7 @@ package.preload['weread.ui.native_home_resume']=function() return {for_verified_
     return callback
 end} end
 local function fixture(file)
-    local host={ui={document={file=file},view={view_mode='page'}},client={},_reader_session_gen=2,
+    local host={ui={document={file=file},view={view_mode='page'}},client={},_reader_session_gen=2,active_archive='verified',
         settings={get_auth_scope=function() return scope end,auth_scope_matches=function(_,s) return s==scope end},
         library_db={accountKey=function() return account end}}
     function host:showBusy(_,cancel) self.busy_message={cancel=cancel} end
@@ -129,4 +132,16 @@ expect(host.opened==verified_alternate.path and committed==1 and entry.copy==0,'
 next_host=fixture(verified_alternate.path);next_reader=next_host.ui;next_reader.weread=next_host
 assert(host.callback(next_reader));tick();worker:complete();tick();worker:complete()
 expect(moved==3 and not next_host._native_direct_search_open,'the substitute was not verified in the new reader')
+available_alternate=false
+for _,stage in ipairs({'before_match','after_digest'}) do
+    host=fixture(path);Search.start(host,entry,hit,'needle',false,callbacks)
+    if stage=='after_digest' then worker:complete();tick() end
+    local result=worker.task()
+    host.active_archive=nil
+    local finished_before=finished
+    worker.callback(result)
+    expect(moved==3 and not host.opened and not host._native_direct_search_open and host.message
+        and committed==1 and finished==finished_before+1,
+        'a verified same-path replacement discarded the results at '..stage)
+end
 print(('native_direct_search_open_spec: %d checks'):format(checks))

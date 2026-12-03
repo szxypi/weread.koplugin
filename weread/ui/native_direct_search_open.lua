@@ -4,6 +4,7 @@ local Cache=require('weread.lib.native_direct_cache')
 local Search=require('weread.lib.native_direct_search')
 local Context=require('weread.lib.source_context')
 local Identity=require('weread.lib.book_file_identity')
+local Open=require('weread.ui.cached_chapter_open')
 local _=require('weread.lib.plugin_util').tr
 local M={}
 local function location(reader,doc) return Context.location(doc,reader.view and reader.view.view_mode) end
@@ -66,6 +67,10 @@ function M.start(host,entry,hit,keyword,ignore_case,callbacks,same_copy)
             local target=type(result)=='table' and result.entry
             if type(file)~='table' or file.file_id~=file_id or not Cache.valid_entry(target,entry.book_id,scope.vid)
                 or not Search.same_hit_copy(entry,target) or not Cache.open_current(host.settings,scope.vid,target,file) then
+                fail();return
+            end
+            -- A verified archive can be a replacement for the file CRE already rendered.
+            if file.path==ctx.file and Open.active_file_stamp(host,file.path)~=file.open_snapshot.archive then
                 fail();return
             end
             done(result,target)
