@@ -19,7 +19,8 @@ end
 
 local function active_document(host)
     local ui=host.ui
-    if not host._weread_suspended and ui and ui.rolling and ui==require('apps/reader/readerui').instance then
+    local Reader=package.loaded['apps/reader/readerui']
+    if Reader and not host._weread_suspended and ui and ui.rolling and ui==Reader.instance then
         return ui.document
     end
 end
