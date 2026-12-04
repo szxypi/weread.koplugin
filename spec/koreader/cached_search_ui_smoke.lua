@@ -292,6 +292,16 @@ if os.getenv('WEREAD_TEST_CACHED_REOPEN')=='1' or os.getenv('WEREAD_TEST_CACHED_
         and saved.pending_upload_reason=='synthetic_pending' and saved.last_local_position.chapter_uid=='1')
     assert(saved.unindexed_resume.chapter_uid==target_uid)
     assert(reader.weread.progress_sync:sync_now()==false)
+    if not signed_out and os.getenv('WEREAD_TEST_CACHED_REFINE')=='1' then
+        local probe=dofile(assert(arg[0]:match('^(.*)/[^/]+$'))..'/downloaded_query_history_reopen.lua')
+        probe(reader,book_id,function(test)
+            local until_time=socket.gettime()+45
+            while not test() do
+                UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01);assert(socket.gettime()<until_time,'history replay timed out')
+            end
+        end)
+        assert(reader.document:isXPointerInCurrentPage(xpointer))
+    end
     reader.weread:onFlushSettings();reader:onClose(false)
     saved=assert(settings:get_book(book_id))
     assert(saved.pending_upload_position.chapter_uid=='1' and saved.pending_upload_reason=='synthetic_pending')

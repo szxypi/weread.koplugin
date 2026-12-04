@@ -32,6 +32,12 @@ local function same_scope(host,origin)
             or not origin.auth and not settings:get_auth_scope() and not settings:get_auth_scope(true))
 end
 
+local function capture_scope(host)
+    local settings=host.settings
+    return {data_dir=settings.data_dir,epoch=settings:get('auth_epoch',0),auth=settings:get_auth_scope(),
+        account=host.library_db and host.library_db:accountKey()}
+end
+
 local function valid_origin(origin)
     return type(origin)=='table' and absolute(origin.path) and is_stamp(origin.stamp)
         and text(origin.data_dir,4096) and type(origin.epoch)=='number' and origin.epoch>=0
@@ -132,26 +138,70 @@ local function capture(host)
     local xpointer=point.xpointer
     if type(xpointer)~='string' or #xpointer==0 or #xpointer>4096 or xpointer:find('[%z%c]')
         or not document:isXPointerInDocument(xpointer) then return end
-    local settings=host.settings
-    local origin={path=path,stamp=identity,point=point,data_dir=settings.data_dir,
-        epoch=settings:get('auth_epoch',0),auth=settings:get_auth_scope(),
-        account=host.library_db and host.library_db:accountKey()}
+    local origin=capture_scope(host)
+    origin.path,origin.stamp,origin.point=path,identity,point
     if same_scope(host,origin) then return origin end
 end
 
-function M.open(host,path)
+local function locate_match(reader,match,scope,opened)
+    local host,document=reader.weread,reader.document
+    local ui=require('ui/uimanager')
+    local reader_ui=require('apps/reader/readerui')
+    local session,path=host._reader_session_gen,document.file
+    local position=document:getCurrentPos()
+    local function current()
+        local top=ui:getTopmostVisibleWidget()
+        return reader_ui.instance==reader and host.ui==reader and reader.document==document
+            and not host._weread_suspended and session==host._reader_session_gen and same_scope(host,scope)
+            and (top==reader or host.busy_message and top==host.busy_message)
+            and position==document:getCurrentPos() and stamp(path)==opened
+            and export_directory_stamp(host,path)==match.directory
+    end
+    -- ReaderUI runs its opening callback before showing the new reader. Like
+    -- KOReader's own text search, resolve the rendered text in a child process.
+    ui:nextTick(function()
+        if not current() then return end
+        Open.start(host,reader,current,function()
+            -- Match across inline markup and normalize Unicode forms and spaces.
+            -- A single hit and zero context keep the result independent of file size.
+            local hits=document:findAllText(match.text,true,0,1,false,0x003F)
+            local first=hits and hits[1]
+            return {xpointer=first and first.start}
+        end,function(found)
+            local xp=found and found.xpointer
+            if text(xp,4096) and document:isXPointerInDocument(xp) and document:getPageFromXPointer(xp) then
+                reader.rolling:onGotoXPointer(xp,xp)
+            else
+                host:showInfo(_('The matching text could not be located in the rendered document.'))
+            end
+        end,{max_bytes=65536,message=_('Locating matching note text…')})
+    end)
+end
+
+function M.open(host,path,match)
     local source=host.ui and host.ui.rolling and LocalExport.kind(host.settings,path)=='notes' and capture(host)
-    local expected=source and stamp(path)
-    if not expected or source.path==path then return LocalExport.open(host,path) end
+    local expected=match and match.stamp or source and stamp(path)
+    if not expected then return LocalExport.open(host,path) end
+    local scope=source or capture_scope(host)
+    local guard=Open.dispatch_guard(host,path,expected)
     return LocalExport.open(host,path,function(reader)
         local target=reader and reader.weread
         local document=reader and reader.document
         local current=LocalExport.opened_stamp(document)
-        if not target or not document or document.file~=path or not current or stamp(path)~=current
-            or not Open.matches_opened_file(path,expected) or not same_scope(target,source) then return end
-        attach(target,reader,source,path,current)
-        remember(target,reader,source,path,current)
-    end,{dispatch_guard=Open.dispatch_guard(host,path,expected)})
+        if not target or not document or document.file~=path or not same_scope(target,scope)
+            or not Open.matches_opened_file(path,expected) then return end
+        if not current or stamp(path)~=current then
+            if match then target:showInfo(_('The matching text could not be located in the rendered document.')) end
+            return
+        end
+        if source and source.path~=path then
+            attach(target,reader,source,path,current)
+            remember(target,reader,source,path,current)
+        end
+        if match then locate_match(reader,match,scope,current) end
+    end,{dispatch_guard=function()
+        return guard() and (not match or export_directory_stamp(host,path)==match.directory)
+    end})
 end
 
 local function unavailable(host)

@@ -80,6 +80,20 @@ local function run()
         return
     end
     unbound(host)
+    if stage:match('^marks%-') then
+        local picker, item = open_picker(function() invoke_menu(host, 'Open local EPUB') end)
+        picker:onMenuSelect(item)
+        pump(function()
+            local reader = Reader.instance
+            return reader and reader.weread and reader.document and reader.document.file == path
+                and not reader.postReaderReadyCallback
+        end, 'local EPUB reader did not open')
+        unbound(Reader.instance.weread)
+        dofile(assert(arg[0]:match('^(.*)/'))..'/device_epub_local_marks_case.lua')(stage, Reader.instance, UI, pump, tr)
+        assert(not require('libs/libkoreader-lfs').attributes(request_marker), 'local marks requested WeRead')
+        print('PASS: device EPUB '..stage..', native page bookmarks and attached note verified offline')
+        return
+    end
     if stage:match('^history%-') then
         dofile(assert(arg[0]:match('^(.*)/'))..'/device_epub_history_case.lua')(
             stage, path, host, Reader, UI, pump, invoke_menu, open_picker, unbound)

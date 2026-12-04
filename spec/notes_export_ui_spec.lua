@@ -3,7 +3,11 @@ local shown,closed={},{}
 package.preload['ui/uimanager']=function() return {
     show=function(_self,value) shown[#shown+1]=value end,
     close=function(_self,value) closed[#closed+1]=value end} end
-package.preload['ui/widget/confirmbox']=function() return {new=function(_self,value) return value end} end
+package.preload['ui/widget/confirmbox']=function() return {new=function(_self,value)
+    function value:addWidget(widget) self.widget=widget end
+    return value
+end} end
+package.preload['ui/widget/checkbutton']=function() return {new=function(_self,value) return value end} end
 package.preload['weread.lib.plugin_util']=function() return {tr=function(text) return text end,
     T=function(text,...) local args={...};return (text:gsub('%%(%d+)',function(index) return tostring(args[tonumber(index)]) end)) end} end
 local Export=require('weread.ui.notes_export')
@@ -124,4 +128,19 @@ expect(not host._notes_export_picker and #state.jobs==0,'stale picker exported a
 Export.show(host);local old=host._notes_export_picker;Export.show(host);old.other_buttons[1][1].callback()
 expect(host._notes_export_picker~=nil and #state.jobs==0,'old picker closed or started replacement')
 Export.cancel(host);expect(not host._notes_export_picker,'cancel retained picker')
+host,state,deliver=fixture()
+host.ui.annotation.annotations={{page=3,note='page note'}}
+Export.show(host)
+picker=host._notes_export_picker
+expect(picker.widget.checked==false and picker.widget.text=='Include local page bookmarks','opt-in default changed')
+picker.widget.checked=true
+picker.ok_callback()
+deliver()
+expect(#state.outputs==1 and state.notices[1]:find('1 local bookmarks and notes',1,true),'opt-in discarded a page bookmark')
+Export.show(host)
+picker=host._notes_export_picker
+expect(not picker.widget.checked,'opt-in leaked to the next export')
+picker.ok_callback()
+deliver()
+expect(state.aborts==1 and state.notices[2]:find('no local text highlights',1,true),'default included page-only marks')
 print('PASS: local notes export UI ('..checks..' checks)')

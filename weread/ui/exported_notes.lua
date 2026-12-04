@@ -21,7 +21,7 @@ local function menu_rows(result,batch)
     end
     for _,file in ipairs(result.rows) do
         local ext=Search.format(file.name)
-        if ext then rows[#rows+1]={text=file.name,stamp=file.stamp,format=ext} end
+        if ext then rows[#rows+1]={text=file.name,stamp=file.stamp,format=ext,separate_terms=file.separate_terms} end
     end
     if batch and result.after then rows[#rows+1]={text=_('Continue searching note text'),batch=batch+1} end
     for index,row in ipairs(rows) do row.index=index end
@@ -72,7 +72,12 @@ function M.show(host)
                 host:showInfo(T(_('JSON export saved to:\n%1'),path))
                 return
             end
-            return require('weread.ui.exported_note_return').open(host,path)
+            local match
+            if body then
+                match={text=item.separate_terms and Query.words(query)[1] or query,
+                    stamp=item.stamp,directory=result.directory}
+            end
+            return require('weread.ui.exported_note_return').open(host,path,match)
         end
         menu=host:showList(_('Exported notes'),rows,_('No exported notes found.'),{
             subtitle=subtitle(result,query),left_icon='appbar.search',on_choice=open,

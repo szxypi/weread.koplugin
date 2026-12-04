@@ -135,12 +135,20 @@ local function run()
         assert(not Reader.instance,'a closed inventory opened a file')
 
         menu=list(host)
-        menu:onMenuSelect(menu.item_table[txt.index])
+        menu:onLeftButtonTap()
+        local manager_input=assert(menu._shelf_popup)
+        manager_input:setInputText('合成笔记重启查找原句')
+        manager_input.buttons[2][1].callback()
+        wait(function() return not host._cached_chapter_open end)
+        for _,row in ipairs(menu.item_table) do
+            if row.text==txt.text then menu:onMenuSelect(row);break end
+        end
         wait(function() return Reader.instance and Reader.instance.document.file==path end)
         local reader=Reader.instance
         wait(function() return reader.weread and not reader.postReaderReadyCallback end)
         local matches=reader.document:findAllText('合成笔记重启查找原句',false,3,20,false,0)
         assert(type(matches)=='table' and #matches==1,'KOReader did not render and search the exported text')
+        wait(function() return reader.rolling.xpointer==matches[1].start end)
         assert(require('weread.lib.local_export').kind(reader.weread.settings,path)=='notes')
         menu=list(reader.weread)
         menu:onMenuSelect(menu.item_table[md.index])
@@ -160,7 +168,8 @@ local function run()
         assert(type(matches)=='table' and #matches==1,'saved cloud TXT export did not reopen')
         local older='旧归档 Ｃｈａｐｔｅｒ-20200101-010203-1.txt'
         local older_path=dir..'/'..older
-        local older_text='Private body search marker.\n'
+        local padding=string.rep('Printable text long before the matching passage.\n\n',180)
+        local older_text=padding..'Private body search marker.\n\n'..padding
         write(older_path,older_text)
         assert(lfs.touch(older_path,50,50))
         for i=1,129 do write(dir..'/Many-20261201-010203-'..i..'.txt','Bounded inventory export.\n') end
@@ -233,7 +242,9 @@ local function run()
         assert(Reader.instance==reader,'a stale search row opened a file after clearing the query')
 
         local markdown='A-20261201-010203-1.md'
-        write(dir..'/'..markdown,'# Synthetic note\n\n> 宽字 ＯＦＦＬＩＮＥ\n> 字面\\(括号\\) &amp; text\n')
+        write(dir..'/'..markdown,'# Synthetic note\n\n'..padding
+            ..'> 宽字 ＯＦＦＬＩＮＥ\n> 字面\\(括号\\) &amp; text\n\n'
+            ..'[Visible link](https://example.invalid/target-hidden-by-renderer)\n\n'..padding)
         write(dir..'/Big-20261201-010203-1.txt',string.rep('X',2*1024*1024+1)..'Private body search marker')
         write(dir..'/Invalid-20261201-010203-1.txt','Private body search marker \255')
         write(dir..'/Not-a-text-export-20261201-010203-1.json','Private body search marker')
@@ -352,16 +363,64 @@ local function run()
         wait(function() return Reader.instance and Reader.instance.document.file==older_path end)
         reader=Reader.instance
         wait(function() return reader.weread and not reader.postReaderReadyCallback end)
-        assert(#reader.document:findAllText('Private body search marker',false,3,20,false,0)==1)
+        local function match_page(passage)
+            local hit=assert(reader.document:findAllText(passage,false,0,1,false,0))[1]
+            local number=assert(reader.document:getPageFromXPointer(hit.start))
+            assert(number>3,'the synthetic marker must be beyond the opening pages')
+            return number
+        end
+        assert(match_page('Private body search marker')~=reader:getCurrentPage(),'filename search moved to a body match')
         plugin=reader.weread
         menu=list(plugin)
-        body('宽字　offline　字面(括号)　&')
+        body('private BODY search MARKER')
+        wait_search()
+        while not get_row(older) do
+            choose(assert(get_row(tr('Continue searching note text'))));wait_search()
+        end
+        local previous=reader
+        choose(assert(get_row(older)))
+        wait(function() return Reader.instance and Reader.instance~=previous and Reader.instance.weread end)
+        reader=Reader.instance
+        local expected=match_page('Private body search marker')
+        wait(function() return reader:getCurrentPage()==expected end)
+        plugin=reader.weread
+        menu=list(plugin)
+        body('offline　字面(括号)　&')
         wait_search()
         choose(assert(get_row(markdown)))
         wait(function() return Reader.instance and Reader.instance.document.file==dir..'/'..markdown end)
         reader=Reader.instance
         wait(function() return reader.weread and not reader.postReaderReadyCallback end)
-        assert(#reader.document:findAllText('字面(括号)',false,3,20,false,0)==1)
+        expected=match_page('ＯＦＦＬＩＮＥ')
+        wait(function() return reader:getCurrentPage()==expected end)
+        plugin=reader.weread
+        menu=list(plugin)
+        body('target-hidden-by-renderer')
+        wait_search()
+        choose(assert(get_row(markdown)))
+        wait(function()
+            local top=UI:getTopmostVisibleWidget()
+            return top and top.text==tr('The matching text could not be located in the rendered document.')
+        end)
+        UI:close(UI:getTopmostVisibleWidget())
+        reader=Reader.instance
+        assert(reader.document.file==dir..'/'..markdown and reader:getCurrentPage()==expected)
+        reader.rolling:onGotoPage(1)
+        plugin=reader.weread
+        menu=list(plugin)
+        body('字面(括号)')
+        wait_search()
+        Worker.start=function(self,task,...)
+            return start(self,function(...) socket.sleep(.4);return task(...) end,...)
+        end
+        previous=reader
+        choose(assert(get_row(markdown)))
+        wait(function() return Reader.instance and Reader.instance~=previous and Reader.instance.weread._cached_chapter_open end)
+        Worker.start=start
+        reader=Reader.instance
+        reader.rolling:onGotoPage(2)
+        wait(function() return not reader.weread._cached_chapter_open end)
+        assert(reader:getCurrentPage()==2,'a late text search overrode a page turn')
         menu=list(reader.weread)
         UI:close(menu)
         assert(os.rename(dir,dir..'-other'))
@@ -372,7 +431,7 @@ local function run()
         UI:close(info)
         assert(os.rename(dir..'-other',dir))
         reader:onClose()
-        print('PASS: disconnected restart reopened TXT and Markdown and searched across saved names and text batches')
+        print('PASS: disconnected filename searches kept the page; body matches opened the rendered passage in TXT and Markdown')
     end
     assert(not lfs.attributes(home..'/unexpected-request'),'the exported notes flow accessed the network')
 end

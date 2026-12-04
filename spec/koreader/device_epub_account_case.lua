@@ -36,6 +36,7 @@ return function(stage, path, host, Reader, FM, UI, pump, invoke_menu, open_picke
     local managed = opened(nil)
     assert(managed.weread:detectWeReadBook() == id and managed.weread._native_account_location.allowed)
     if stage == 'managed-switch' then
+        dofile(assert(arg[0]:match('^(.*)/'))..'/local_mark_search_case.lua')(managed, UI, pump)
         next_page(managed)
         managed:onFlushSettings()
         local map = assert(managed.doc_settings:readSetting('weread_account_locations'))

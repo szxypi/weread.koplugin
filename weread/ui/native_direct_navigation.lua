@@ -454,6 +454,7 @@ function M.start(host,direction,notes)
             end,
             on_read_stats=function() if current() then M.cancel(host);host:showReadStats() end end,
             on_reader_progress=show_progress,
+            on_local_marks=reader.bookmark and require('weread.ui.reader_local_marks').action(host,reader,current),
             on_reader_typography=function() if current() then require('weread.ui.reader_typography').show(host) end end,
             on_reader_display=function() if current() then require('weread.ui.reader_display').show(host,{is_current=current}) end end,
             on_delayed_screenshot=function() if current() then host:onShowWeReadDelayedScreenshot() end end,

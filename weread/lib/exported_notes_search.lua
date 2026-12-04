@@ -130,7 +130,15 @@ function M.text(lfs,dir,query,first,previous_manifest)
         end
         if raw then
             checked=checked+1
-            if Search.matches({title=raw},needle,terms) then rows[#rows+1]={name=name,stamp=stamp} end
+            local phrase,folded=Search.find(raw,needle)
+            local matched=phrase~=nil
+            if not matched and #terms>1 then
+                matched=true
+                for _,term in ipairs(terms) do
+                    if not folded:find(term,1,true) then matched=false;break end
+                end
+            end
+            if matched then rows[#rows+1]={name=name,stamp=stamp,separate_terms=not phrase or nil} end
         else skipped=skipped+1 end
         index=index+1
     end

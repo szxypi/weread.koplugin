@@ -1,4 +1,4 @@
--- Local KOReader text highlights and attached notes. No network or reader API.
+-- Local KOReader text highlights, attached notes and optional page bookmarks. No network or reader API.
 local Protocol=require('weread.lib.protocol')
 local LocalExport=require('weread.lib.local_export')
 local M={MAX_ITEMS=100000,MAX_TEXT_BYTES=65536,MAX_OUTPUT_BYTES=32*1024*1024}
@@ -25,16 +25,34 @@ function M.book(props,fallback,now)
     local author=metadata(props.authors or props.author)
     return {title=title,author=author,exported_at=os.date('!%Y-%m-%dT%H:%M:%SZ',now or os.time())}
 end
-function M.item(row)
-    if type(row)~='table' or not row.drawer then return nil end
+local function page_number(value)
+    return type(value)=='number' and value>=1 and value<=1e9 and value%1==0
+end
+local function recorded_page(row)
+    if type(row.pageref)=='string' then
+        local label=metadata(row.pageref)
+        if label~='' and not label:match('^/') then return label end
+    end
+    if page_number(row.pageno) then return tostring(row.pageno) end
+end
+function M.item(row,include_bookmarks)
+    if type(row)~='table' then return end
+    local kind,page
+    if row.drawer then
+        kind='highlight'
+    elseif include_bookmarks==true and row.drawer==nil and row.pos0==nil and row.pos1==nil then
+        -- Native dogears store a PDF page number or CRE page XPointer, without a selection.
+        -- Only the recorded page label/number is exportable, never the CRE pointer itself.
+        local fixed=page_number(row.page)
+        if not fixed and not (type(row.page)=='string' and row.page:match('^/body/')) then return end
+        page=recorded_page(row) or (fixed and tostring(row.page))
+        if not page then return end
+        kind='bookmark'
+    else return end
     local quote,note=text(row.text,M.MAX_TEXT_BYTES),text(row.note,M.MAX_TEXT_BYTES)
-    if not quote:find('%S') and not note:find('%S') then return nil end
-    local page
-    if type(row.pageref)=='string' then page=metadata(row.pageref)
-    elseif type(row.pageno)=='number' and row.pageno>=1 and row.pageno<=1e9 and row.pageno%1==0 then page=tostring(row.pageno) end
-    local out={type='highlight',text=quote,note=note,chapter=metadata(row.chapter),created_at=text(row.datetime,128)}
-    if page and page~='' then out.page=page end
-    return out
+    if kind=='highlight' and not quote:find('%S') and not note:find('%S') then return end
+    return {type=kind,text=quote,note=note,chapter=metadata(row.chapter),created_at=text(row.datetime,128),
+        page=page or recorded_page(row)}
 end
 local function markdown(value)
     value=value:gsub('&','&amp;'):gsub('<','&lt;'):gsub('>','&gt;')
@@ -59,21 +77,24 @@ function M.write(input,format,encode,sink,labels)
         if sink(value)~=true then fail('write_failed') end
     end
     if format=='json' then
-        emit('{"schema":1,"source":"KOReader","book":'..encode(book)..',"annotations":[')
+        local schema=input.include_bookmarks==true and 2 or 1
+        emit('{"schema":'..schema..',"source":"KOReader","book":'..encode(book)..',"annotations":[')
     else
         emit((is_markdown and '# ' or '')..heading(book.title)..'\n\n')
         if book.author~='' then emit(heading(labels.author)..': '..heading(book.author)..'\n\n') end
         emit(heading(labels.date)..': '..book.exported_at..'\n\n')
     end
     for _,row in ipairs(input.annotations) do
-        local item=M.item(row)
+        local item=M.item(row,input.include_bookmarks)
         if item then
             count=count+1
             if format=='json' then
                 if count>1 then emit(',') end
                 emit(encode(item))
             else
-                emit((is_markdown and '## '..count or count..'.')..'\n\n')
+                local title=is_markdown and '## '..count or count..'.'
+                if item.type=='bookmark' then title=title..' '..heading(labels.bookmark or 'Page bookmark') end
+                emit(title..'\n\n')
                 if item.chapter~='' then emit(heading(labels.chapter)..': '..heading(item.chapter)..'\n\n') end
                 if item.page then emit(heading(labels.page)..': '..heading(item.page)..'\n\n') end
                 if item.text~='' then emit(paragraph(item.text)) end

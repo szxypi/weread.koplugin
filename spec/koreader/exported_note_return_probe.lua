@@ -69,15 +69,27 @@ local function run()
         assert(reader==Reader.instance and popup.text==tr('The original reading position is unavailable or has changed.'))
         UI:close(popup)
     end
-    local function open_from_inventory(plugin,path)
+    local function open_from_inventory(plugin,path,query)
         local name=path:match('([^/]+)$')
         assert(action(plugin,'Exported notes'))()
         pause(function() return plugin._discovery_menu end)
         local menu=plugin._discovery_menu
+        if query then
+            menu:onLeftButtonTap()
+            local input=assert(menu._shelf_popup)
+            input:setInputText(query)
+            input.buttons[2][1].callback()
+            pause(function() return not plugin._cached_chapter_open end)
+        end
         for _,item in ipairs(menu.item_table) do
             if item.text==name then
                 menu:onMenuSelect(item)
-                return reader_at(path)
+                local opened=reader_at(path)
+                if query then
+                    local hit=assert(opened.document:findAllText(query,false,0,1,false,0))[1]
+                    pause(function() return opened.rolling.xpointer==hit.start end)
+                end
+                return opened
             end
         end
         error('expected export is missing from the inventory')
@@ -160,7 +172,7 @@ local function run()
         assert(reader.view.view_mode=='scroll' and reader.document:getCurrentPos()==expected
             and reader.rolling.xpointer==pointer,'export return lost the managed chapter scroll offset')
         assert(require('weread.lib.local_export').in_local_resume(reader.weread))
-        noted=open_from_inventory(reader.weread,export_path)
+        noted=open_from_inventory(reader.weread,export_path,'离线导出笔记原句')
         write(home..'/managed-return',json.encode{path=path,export_path=export_path,pos=expected,pointer=pointer})
         noted:onClose()
         print('PASS: managed EPUB restored exact scroll geometry')

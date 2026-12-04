@@ -417,6 +417,7 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
         annotations_visible = annotations_visible,
         close_to_home = close_scope~=nil or device_home~=nil,
     }, {
+        on_local_marks = reader_ui.bookmark and require('weread.ui.reader_local_marks').action(self,reader_ui,valid_reader),
         on_saved_chapters = has_saved_chapters and not downloaded_only and show_menu_saved_chapters or nil,
         on_bookshelf = function()
             self:openBookshelf()

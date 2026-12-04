@@ -60,4 +60,29 @@ expect(Notes.directory({data_dir='/data/'})=='/data/exports/notes','export direc
 expect(Notes.is_export_path({data_dir='/data'},'/data/exports/notes/book.md')
     and not Notes.is_export_path({data_dir='/data'},'/data/exports/notebook.md'),'path boundary unsafe')
 expect(not Notes.directory({data_dir='/bad\npath'}),'control in path accepted')
+local bookmarks={include_bookmarks=true,annotations={
+    {page='/body/DocFragment[2]/body/p[3].0',pageno=34,pageref='xiv',chapter='第二章',note='bookmark note',
+        token='ignored secret',filepath='/private/file'},
+    {page=7},
+    {page='/body/section',pageno=8,pageref='/body/private',text='edited *label*'},
+    {page=2,pos0=2,pos1=2,note='invalid selection without drawer'},
+    {pageno=6,note='missing native bookmark location'},
+    {page='/private/filename',pageno=7}, {page='/body/not-recorded'},
+    {page=-1}, {page=1.2}, {page=1/0}, {drawer='underscore',text='kept highlight'},
+}}
+local with_marks,stats,data=export('json',bookmarks)
+expect(stats.count==4 and with_marks:find('"schema":2',1,true),'unexpected annotation type count or schema')
+expect(data[2].type=='bookmark' and data[2].page=='xiv' and data[2].note=='bookmark note'
+    and not data[2].token and not data[2].filepath,'bookmark data projection changed')
+expect(data[3].page=='7' and data[3].text=='' and data[4].page=='8' and data[5].type=='highlight',
+    'page-only mark, edited name or original highlight lost')
+for _,format in ipairs({'txt','markdown'}) do
+    local output,report=export(format,bookmarks)
+    expect(report.count==4 and output:find('Page bookmark',1,true) and output:find('Recorded page: xiv',1,true)
+        and output:find('第二章',1,true) and output:find('bookmark note',1,true)
+        and not output:find('/body/',1,true) and not output:find('/private',1,true),'bookmark not safely exported to '..format)
+end
+bookmarks.include_bookmarks=false
+local _,default_summary=export('txt',bookmarks)
+expect(default_summary.count==1,'default mixed export retained page bookmarks')
 print('PASS: local notes model ('..checks..' checks)')

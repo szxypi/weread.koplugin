@@ -21,7 +21,9 @@ def main():
     parser.add_argument('--koreader', type=Path, required=True)
     parser.add_argument('--candidate', type=Path, required=True)
     parser.add_argument('--source-epub', type=Path, help='use a private test copy of the supplied EPUB')
-    parser.add_argument('--history-only', action='store_true', help='run the multi-book restart cases')
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--marks-only', action='store_true', help='verify native marks across two offline restarts')
+    group.add_argument('--history-only', action='store_true', help='run the multi-book restart cases')
     args = parser.parse_args()
     runtime = args.koreader.resolve()
     probe = Path(__file__).resolve().parent.parent / 'spec/koreader/device_epub_probe.lua'
@@ -45,38 +47,8 @@ def main():
                        EMULATE_READER='1', SDL_VIDEODRIVER='dummy', LD_LIBRARY_PATH=str(runtime / 'libs'),
                        EMULATE_BW_SCREEN='1', EMULATE_BB_TYPE='BB8', EMULATE_READER_W=str(width),
                        EMULATE_READER_H=str(height), EMULATE_READER_DPI=str(dpi))
-            stages = ['open', 'home-resume', 'forget', 'reopen', 'moved']
-            if not args.source_epub:
-                stages.insert(2, 'native-read')
-            scenarios = [(stage, epub) for stage in stages]
-            if not args.source_epub:
-                indexed_book = make_indexed_book(library)
-                indexed_book.with_name('companion.epub').write_bytes(build_reading())
-                indexed_digest = digest(indexed_book)
-                scenarios.extend((stage, indexed_book) for stage in ('managed-switch', 'managed-home'))
-            if args.history_only:
-                scenarios.clear()
-            history_profile = root / 'history-profile'
-            (history_profile / 'plugins').mkdir(parents=True)
-            extract_candidate(args.candidate, history_profile / 'plugins')
-            editions = []
-            for directory_name in ('first-edition', 'second-edition'):
-                directory = library / directory_name
-                directory.mkdir()
-                edition = directory / 'book.epub'
-                shutil.copyfile(epub, edition)
-                editions.append(edition)
-            scenarios.extend((stage, editions[index]) for stage, index in (
-                ('history-first', 0), ('history-second', 1), ('history-reopen', 0), ('history-reopen-second', 1),
-                ('history-remove', 1), ('history-check', 0)))
-            for stage, book in scenarios:
-                command = [str(runtime / 'luajit'), str(probe), stage, str(book)]
-                environment = env
-                if stage.startswith('history-'):
-                    environment = dict(env, KO_HOME=str(history_profile))
-                if stage == 'moved':
-                    epub.rename(moved)
-                    command.append(str(moved))
+            def run(stage, book, environment, *extra):
+                command = [str(runtime / 'luajit'), str(probe), stage, str(book), *map(str, extra)]
                 code, output, repaint = run_child(command, environment, b'', runtime)
                 marker = f'PASS: device EPUB {stage}, '.encode()
                 results = [line for line in output.splitlines() if line.startswith(marker)]
@@ -85,6 +57,53 @@ def main():
                         print(output.decode(errors='replace')[-3000:])
                     raise AssertionError(f'{width}×{height} {stage}: native EPUB verification failed')
                 print(f'{width}×{height} {results[0].decode()}', flush=True)
+
+            if not args.history_only:
+                # These tests write a real KOReader sidecar. Keep the library and the profile
+                # separate so the first-open and history scenarios below start untouched.
+                marks_book = epub
+                marks_profile = profile
+                if not args.marks_only:
+                    marks_profile = root / 'marks-profile'
+                    (marks_profile / 'plugins').mkdir(parents=True)
+                    extract_candidate(args.candidate, marks_profile / 'plugins')
+                    marks_book = library / 'bookmarks.epub'
+                    shutil.copyfile(epub, marks_book)
+                for stage in ('marks-add', 'marks-find', 'marks-removed'):
+                    run(stage, marks_book, dict(env, KO_HOME=str(marks_profile)))
+                assert digest(marks_book) == original_digest and not (marks_profile / 'unexpected-request').exists()
+                if args.marks_only:
+                    continue
+
+            if not args.source_epub:
+                indexed_book = make_indexed_book(library)
+                indexed_book.with_name('companion.epub').write_bytes(build_reading())
+                indexed_digest = digest(indexed_book)
+            if not args.history_only:
+                stages = ['open', 'home-resume', 'forget', 'reopen']
+                if not args.source_epub:
+                    stages.insert(2, 'native-read')
+                for stage in stages:
+                    run(stage, epub, env)
+                epub.rename(moved)
+                run('moved', epub, env, moved)
+                if not args.source_epub:
+                    for stage in ('managed-switch', 'managed-home'):
+                        run(stage, indexed_book, env)
+            history_profile = root / 'history-profile'
+            (history_profile / 'plugins').mkdir(parents=True)
+            extract_candidate(args.candidate, history_profile / 'plugins')
+            editions = []
+            for directory_name in ('first-edition', 'second-edition'):
+                directory = library / directory_name
+                directory.mkdir()
+                edition = directory / 'book.epub'
+                shutil.copyfile(epub if args.history_only else moved, edition)
+                editions.append(edition)
+            for stage, index in (('history-first', 0), ('history-second', 1),
+                                 ('history-reopen', 0), ('history-reopen-second', 1),
+                                 ('history-remove', 1), ('history-check', 0)):
+                run(stage, editions[index], dict(env, KO_HOME=str(history_profile)))
             assert all(digest(edition) == original_digest for edition in editions)
             assert digest(epub if args.history_only else moved) == original_digest, 'the EPUB changed during the reading test'
             if not args.source_epub:

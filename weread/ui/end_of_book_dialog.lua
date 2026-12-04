@@ -181,12 +181,14 @@ function M.show(opts, callbacks)
         }})
     end
 
-    if callbacks.on_reader_progress or callbacks.on_reader_typography then
+    if callbacks.on_reader_progress or callbacks.on_reader_typography or callbacks.on_local_marks then
         local row={}
         if callbacks.on_reader_progress then row[#row+1]={id='reader_progress',text=_('Reading progress'),
             callback=function() dismiss_then(callbacks.on_reader_progress) end} end
         if callbacks.on_reader_typography then row[#row+1]={id='reader_typography',text=_('Reading settings'),
             callback=function() dismiss_then(callbacks.on_reader_typography) end} end
+        if callbacks.on_local_marks then row[#row+1]={id='local_marks',text=_('Local bookmarks and notes'),
+            callback=function() dismiss_then(callbacks.on_local_marks) end} end
         table.insert(buttons,row)
     end
 

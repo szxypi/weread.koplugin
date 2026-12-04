@@ -28,12 +28,14 @@ function M.cancel(host)
     if job.output then job.output:abort();job.output=nil end
     if job.busy and host.busy_message==job.busy then host:closeBusy() end
 end
-function M.start(host,format)
+function M.start(host,format,include_bookmarks)
     M.cancel(host)
     local owner=scope(host)
     local annotations=host.ui and host.ui.annotation and host.ui.annotation.annotations
+    local empty_message=include_bookmarks==true and _('This book has no local bookmarks or notes to export.')
+        or _('This book has no local text highlights or attached notes to export.')
     if not owner.document or type(annotations)~='table' or #annotations==0 then
-        host:showInfo(_('This book has no local text highlights or attached notes to export.'));return false
+        host:showInfo(empty_message);return false
     end
     local props=host.ui.doc_props or {}
     local fallback=type(owner.file)=='string' and owner.file:match('([^/]+)$') or _('Untitled')
@@ -49,7 +51,7 @@ function M.start(host,format)
     job.busy=host.busy_message
     local function failed(reason)
         M.cancel(host)
-        if reason=='notes_export/no_notes' then host:showInfo(_('This book has no local text highlights or attached notes to export.'))
+        if reason=='notes_export/no_notes' then host:showInfo(empty_message)
         else host:showInfo(_('Could not export local notes. Check storage and try again.')) end
     end
     if not host.notes_export_worker then
@@ -57,8 +59,8 @@ function M.start(host,format)
         if not built then failed();return false end
         host.notes_export_worker=worker
     end
-    local input={book=book,fallback=fallback,now=os.time(),annotations=annotations}
-    local labels={author=_('Author'),note=_('Note'),page=_('Recorded page'),chapter=_('Chapter'),date=_('Exported at')}
+    local input={book=book,fallback=fallback,now=os.time(),annotations=annotations,include_bookmarks=include_bookmarks}
+    local labels={author=_('Author'),note=_('Note'),page=_('Recorded page'),chapter=_('Chapter'),date=_('Exported at'),bookmark=_('Page bookmark')}
     local started,active=pcall(host.notes_export_worker.start,host.notes_export_worker,function()
         local valid,result=pcall(Notes.write,input,format,function(value) return host.client:json_encode(value) end,
             function(bytes) return output:write(bytes) end,labels)
@@ -76,7 +78,8 @@ function M.start(host,format)
         local path=output.path
         job.output=nil
         M.cancel(host)
-        local text=T(_('Exported %1 local notes to:\n%2'),result.count,path)
+        local message=include_bookmarks==true and _('Exported %1 local bookmarks and notes to:\n%2') or _('Exported %1 local notes to:\n%2')
+        local text=T(message,result.count,path)
         if format=='txt' then
             Completion.show(host,owner,function() return current(host,owner) end,output,result.bytes,identity,text)
         else host:showInfo(text) end
@@ -90,12 +93,13 @@ function M.show(host)
     if not owner.document then return end
     local directory=Notes.directory(host.settings)
     if not directory then host:showInfo(_('Could not prepare local notes export.'));return end
-    local picker
+    local picker,include_bookmarks
     local function choose(format)
         return function()
             if host._notes_export_picker~=picker then return end
+            local selected=include_bookmarks.checked
             close_picker(host)
-            if current(host,owner) then M.start(host,format) end
+            if current(host,owner) then M.start(host,format,selected) end
         end
     end
     picker=require('ui/widget/confirmbox'):new{keep_dialog_open=true,
@@ -106,6 +110,8 @@ function M.show(host)
             {{text=_('Markdown'),callback=choose('markdown')}},
             {{text=_('Plain text (TXT)'),callback=choose('txt')}},
         },other_buttons_first=true}
+    include_bookmarks=require('ui/widget/checkbutton'):new{parent=picker,text=_('Include local page bookmarks'),checked=false}
+    picker:addWidget(include_bookmarks)
     host._notes_export_picker=picker;UIManager:show(picker)
 end
 return M
