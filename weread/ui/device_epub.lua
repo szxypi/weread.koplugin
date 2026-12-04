@@ -35,7 +35,7 @@ function M.cancel(host)
     end
 end
 
-local function open_path(host, target, stamp, expected)
+local function open_path(host, target, stamp, current)
     local ui, session = host.ui, host._reader_session_gen
     local document = ui.document
     if document and host._device_epub_document == document and ffiUtil.realpath(document.file) == target
@@ -46,7 +46,7 @@ local function open_path(host, target, stamp, expected)
     end
     local check = CachedOpen.dispatch_guard(host, target, stamp)
     local function remember(reader)
-        if not expected or Recent.matches(reader.weread, expected) then
+        if not current or current(reader.weread) then
             Recent.remember(reader.weread, target, stamp)
         end
     end
@@ -54,21 +54,25 @@ local function open_path(host, target, stamp, expected)
         unlinked = true,
         dispatch_guard = function()
             return host.ui == ui and ui.document == document and host._reader_session_gen == session
-                and (not expected or Recent.matches(host, expected)) and check()
+                and (not current or current(host)) and ffiUtil.realpath(target) == target and check()
         end,
     }) ~= false
 end
 
-function M.resume(host, expected)
-    if host._weread_suspended or not host.ui or not Recent.matches(host, expected) then return false end
-    local row, stamp = Recent.recent(host, true)
-    if not row then
+local function resume(host, expected, matches)
+    local function current(plugin) return matches(plugin, expected) end
+    if host._weread_suspended or not host.ui or not current(host) then return false end
+    local stamp = Recent.entry_stamp(host, expected)
+    if not stamp then
         host:showInfo(_("This EPUB is no longer available."))
         return false
     end
     M.cancel(host)
-    return open_path(host, row.path, stamp, expected)
+    return open_path(host, expected.path, stamp, current)
 end
+
+function M.resume(host, expected) return resume(host, expected, Recent.matches) end
+function M.resume_entry(host, expected) return resume(host, expected, Recent.matches_entry) end
 
 function M.open(host)
     M.cancel(host)

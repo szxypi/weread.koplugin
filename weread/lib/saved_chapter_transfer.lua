@@ -29,6 +29,8 @@ function M.write(result, send)
             return false
         end
     end
+    if #result.rows>0 and result.revision and #result.revision==32 and result.revision:match('^%x+$')
+        and not append(('catalog %s %d\n'):format(result.revision,result.edition or 0)) then return false end
     if result.suggested and not append(('suggest %d\n'):format(result.suggested)) then return false end
     local verification = result.verification
     if verification and (not append(('verify %d\n'):format(#verification)) or not append(verification)) then return false end
@@ -37,7 +39,7 @@ end
 
 function M.reader()
     local rows, header = {}, ''
-    local sizes, field, remaining, pieces, row, result, verifying, verification, suggested
+    local sizes, field, remaining, pieces, row, result, verifying, verification, suggested, revision, edition
     local names = {'chapterUid', 'title', 'cached_path', 'retained_stamp'}
     local function receive(bytes)
         local offset = 1
@@ -52,10 +54,14 @@ function M.reader()
                 offset = newline + 1
                 local verification_length = tonumber(header:match('^verify (%d+)$'))
                 local suggested_index = tonumber(header:match('^suggest (%d+)$'))
+                local catalog, version = header:match('^catalog (%x+) (%d+)$')
                 if header == 'end' then
-                    result = {rows=rows,verification=verification,suggested=suggested}
-                elseif header == 'missing' and #rows == 0 and not verification then
+                    result = {rows=rows,verification=verification,suggested=suggested,revision=revision,edition=edition}
+                elseif header == 'missing' and #rows == 0 and not verification and not revision then
                     result = {missing=true}
+                elseif catalog then
+                    if #catalog~=32 or tonumber(version)>2147483647 or revision or suggested or verification or #rows==0 then return false end
+                    revision,edition=catalog,tonumber(version)
                 elseif suggested_index then
                     if suggested or verification or suggested_index<1 or suggested_index>#rows then return false end
                     suggested = suggested_index
@@ -63,7 +69,7 @@ function M.reader()
                     if verification or verification_length < 1 or verification_length > MAX_VERIFICATION then return false end
                     sizes, remaining, pieces, verifying = {}, verification_length, {}, true
                 else
-                    if suggested then return false end
+                    if suggested or revision then return false end
                     local id, title, path, position, checkpoint = header:match('^(%d+) (%d+) (%d+) (%d+) ([01])$')
                     local stamp
                     if not id then

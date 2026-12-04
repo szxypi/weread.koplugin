@@ -20,6 +20,9 @@ local function probe()
     end
     if stage=='save' then login('12345678') end
     if stage=='direct' then login('900000') end
+    if stage=='home-queue' then login('916000') end
+    if stage=='saved-chapters' then login('907070') end
+    if stage=='eink-chapters' then login('907080') end
     require('ui/network/manager').isConnected=function() return false end
     local Loader=require('pluginloader')
     Loader.enabled_plugins,Loader.disabled_plugins,Loader.loaded_plugins={},{},{}
@@ -44,8 +47,14 @@ local function probe()
             UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01)
         end
     end
+    if stage=='saved-chapters' or stage=='saved-chapters-reopen' then
+        return dofile(source..'/spec/koreader/saved_chapter_browse_case.lua')(host,UI,pump,stage)
+    end
     if stage=='direct' or stage=='direct-reopen' then
         return dofile(source..'/spec/koreader/downloaded_book_tap_case.lua')(host,pump,stage,assert(arg[3]))
+    end
+    if stage=='eink-chapters' or stage=='eink-chapters-reopen' then
+        return dofile(source..'/spec/koreader/eink_chapter_browse_case.lua')(host, UI, pump, stage)
     end
     local function active() return true end
     local function store()
@@ -57,6 +66,9 @@ local function probe()
         assert(host.library_db:putBook{bookId=id,title=title})
         local record=assert(tasks:begin(catalog,nil,nil,active))
         if saved then assert(tasks:setSavedOnly(id,record,true,active)) end
+    end
+    if stage=='home-queue' or stage=='home-queue-reopen' then
+        return dofile(source..'/spec/koreader/home_download_queue_case.lua')(host,UI,pump,stage,add,assert(arg[3]))
     end
     local function open_list(saved,count)
         Downloads.show(host)

@@ -26,6 +26,44 @@ local sort_labels = {title='Title A-Z',author_asc='Author A-Z',author_desc='Auth
 
 M.load_book = DownloadBook.load
 
+local function plan_records(host,scope,current,unfinished_only)
+    local records={}
+    if scope then
+        for _,kind in ipairs({'eink','standard','selected'}) do
+            local store=Plan:new(host.library_db,scope,kind)
+            local pending,completed=store:list(current,nil,not unfinished_only and kind~='eink')
+            if unfinished_only and not pending then return end
+            for _,record in ipairs(pending or {}) do
+                if not unfinished_only or not record.saved_only then
+                    records[#records+1]={kind=kind,record=record}
+                end
+            end
+            for _,record in ipairs(completed or {}) do
+                if not current() then break end
+                require('weread.ui.download_recovery').cleanupCompleted(host,kind,record,current)
+            end
+        end
+    end
+    return records
+end
+
+local function plan_book(host,books,id)
+    local book=books[id]
+    if not book and host.library_db.getBook then
+        local metadata=host.library_db:getBook(id)
+        if not metadata or metadata.title==nil or metadata.title=='' then
+            local stored=DownloadBook.load(host,id)
+            if stored then metadata=stored end
+        end
+        book=Data.book(metadata)
+        if book and type(metadata.authors)=='string' and Query.trim(book.author)=='' then book.author=metadata.authors end
+    end
+    if not book or book.bookId~=id then book={bookId=id,title=''} end
+    if book.title=='' then book.title=T(_('Book ID: %1'),id) end
+    books[id]=book
+    return book
+end
+
 local function collect(host, current, progress)
     local account = host.library_db and host.library_db:accountKey()
     if not account then return {}, {} end
@@ -41,20 +79,7 @@ local function collect(host, current, progress)
         native_entries,native_complete,more_downloads=cache.list_books(host.settings,scope.vid,nil,native_current)
         for _,entry in ipairs(native_entries) do native_downloads[entry.book_id]=true end
     end
-    local records={}
-    if scope then
-        for _,kind in ipairs({'eink','standard','selected'}) do
-            local store=Plan:new(host.library_db,scope,kind)
-            local pending,completed=store:list(current,nil,kind~='eink')
-            for _,record in ipairs(pending or {}) do
-                records[#records+1]={kind=kind,record=record}
-            end
-            for _,record in ipairs(completed or {}) do
-                if not current() then break end
-                require('weread.ui.download_recovery').cleanupCompleted(host,kind,record,current)
-            end
-        end
-    end
+    local records=plan_records(host,scope,current)
     local rows, seen, books, listed = {}, {}, {}, {}
     for _,entry in ipairs(records) do books[entry.record.book_id]=false end
     local function append(id, source, saved_native, on_shelf)
@@ -129,15 +154,7 @@ local function collect(host, current, progress)
     end
     for _entry_index,entry in ipairs(records) do
         local id=entry.record.book_id
-        local book=books[id]
-        if not book and host.library_db.getBook then
-            local metadata=host.library_db:getBook(id)
-            book=Data.book(metadata)
-            if book and type(metadata.authors)=='string' and Query.trim(book.author)=='' then book.author=metadata.authors end
-        end
-        if not book or book.bookId~=id then book={bookId=id,title=''} end
-        if book.title=='' then book.title=T(_('Book ID: %1'),id) end
-        books[id]=book
+        local book=plan_book(host,books,id)
         local plan={book=book,kind=entry.kind,record=entry.record}
         plans[#plans+1]=plan
         local row=listed[id]
@@ -769,6 +786,11 @@ local function render_plans(host,plans,changed,reload,saved_only,context,flags)
         widget._shelf_closed=true
         cancel_work(true)
         Popup.close(widget)
+        if view._standalone_download_queue then
+            UI:nextTick(function()
+                if host.shelf_view==view and not view._shelf_closed and not view._shelf_popup then view:onClose() end
+            end)
+        end
         if closed then return closed(widget,...) end
     end
     update_items=menu.updateItems
@@ -841,9 +863,10 @@ local function render_plans(host,plans,changed,reload,saved_only,context,flags)
     measure_visible()
 end
 
-local function show_plans(host,plans,changed,reload,saved_only)
+local function show_plans(host,plans,changed,reload,saved_only,direct)
     local view=host.shelf_view
-    if not view or view._shelf_popup then return end
+    local standalone=direct and not view
+    if not view and not standalone or view and view._shelf_popup then return end
     local page_current=Scope.capture(host,view)
     local db,settings=host.library_db,host.settings
     local account=db and db:accountKey()
@@ -851,6 +874,8 @@ local function show_plans(host,plans,changed,reload,saved_only)
     if not account or not auth then return end
     local function current()
         return not host._weread_suspended and host.library_db==db and host.settings==settings and page_current()
+            and (not standalone or view or UI:getTopmostVisibleWidget()==host.ui or UI:getTopmostVisibleWidget()==host.busy_message)
+            and (not direct or require('weread.lib.official_gateway_profile').account(host)==account)
     end
     local key=PlanBrowse.key(saved_only,require('weread.lib.shelf_source').mode(settings))
     local ok,raw=pcall(db.getProfileState,db,key)
@@ -865,9 +890,22 @@ local function show_plans(host,plans,changed,reload,saved_only)
     local books={}
     for index,entry in ipairs(plans) do books[index]=entry.book end
     local context={view=view,state=state,current=current,save=save,books=books}
-    local function live() return current() and not view._shelf_popup end
+    local function live() return current() and not (view and view._shelf_popup) end
     local function ready(flags)
-        if live() then return render_plans(host,plans,changed,reload,saved_only,context,flags) end
+        if not live() then return end
+        if not view then
+            if type(flags)~='string' then return host:showInfo(_('Could not search download tasks.')) end
+            -- Task actions, including opening a saved E-Ink chapter, use a real shelf
+            -- owner. Create it only after the gesture has a queue ready to display.
+            host:showDiscoveryPage('downloads',{},{
+                title=_('Unfinished downloads'), cached_only=true, download_progress_prepared=true,
+            })
+            view=host.shelf_view
+            view._standalone_download_queue=true
+            context.view=view
+            page_current=Scope.capture(host,view)
+        end
+        return render_plans(host,plans,changed,reload,saved_only,context,flags)
     end
     if not Browse.needs_worker(books,state.query) then return ready(Browse.match(books,state.query)) end
     run(host,live,_('Searching download tasks…\nTap or press a key to cancel.'),function()
@@ -1287,6 +1325,60 @@ function M.show(host)
     end
     local browse=account and remembered and Browse.normalize(remembered.browse)
     load(host,browse or Browse.new(),nil,back,back ~= nil)
+end
+
+-- A home shortcut can open the queue over the current page. Read only the
+-- saved plans and the books they name; cover and EPUB inventories are unrelated.
+function M.show_unfinished(host)
+    if host._weread_suspended then return end
+    local owner, db = host.shelf_view, host.library_db
+    local account = db and db:accountKey()
+    local auth = host.settings:get_auth_scope()
+    local profile = require('weread.lib.official_gateway_profile')
+    if not account or not auth or profile.account(host) ~= account then
+        return host:showInfo(_('No unfinished downloads for this account.'))
+    end
+    if host._book_detail_view or host._profile_view or owner and (owner._shelf_closed or owner._shelf_popup) then return end
+    if not owner and UI:getTopmostVisibleWidget() ~= host.ui then return end
+    local scope = Scope.capture(host,owner,nil,{allow_shelf_redraw=true})
+    local page, books = owner and owner.page, owner and owner.books
+    local function current()
+        local view = host.shelf_view
+        if not scope() or host._saved_shelf_open or host.book_metadata_context or host.book_reading_context
+            or host._profile_view or profile.account(host) ~= account then return false end
+        if view then return view.page == page and view.books == books and not view._shelf_popup end
+        local top = UI:getTopmostVisibleWidget()
+        return top == host.ui or top == host.busy_message
+    end
+    local transfer = require('weread.lib.shelf_snapshot_transfer')
+    local compression = transfer.compression()
+    local receive,finish,decode = transfer.reader(host.client,account,compression,'downloads')
+    run(host,current,_('Loading unfinished downloads…'),function(send)
+        local records = plan_records(host,auth,current,true)
+        if not records then
+            local _,_,errno = require('libs/libkoreader-lfs').attributes(db:databasePath())
+            if errno ~= 2 then return end
+            records = {}
+        end
+        local metadata = {}
+        for _,entry in ipairs(records) do
+            entry.book = plan_book(host,metadata,entry.record.book_id)
+        end
+        transfer.write(host.client,{account=account,plans=records},send,compression,decode,'downloads')
+    end,function(result)
+        if not result or not result.plans then return host:showInfo(_('Could not load unfinished downloads.')) end
+        if #result.plans==0 then return host:showInfo(_('No unfinished downloads for this account.')) end
+        local function reload()
+            local view=host.shelf_view
+            if view and view._standalone_download_queue then view:onClose() end
+            M.show_unfinished(host)
+        end
+        local function changed(_,view)
+            Popup.close(view)
+            reload()
+        end
+        show_plans(host,result.plans,changed,reload,false,true)
+    end,{cancellable=true,receive=receive,finish=finish})
 end
 
 function M.clearBrowsePosition() remembered=nil end

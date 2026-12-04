@@ -80,6 +80,13 @@ local function run()
         return
     end
     unbound(host)
+    if stage:match('^history%-') then
+        dofile(assert(arg[0]:match('^(.*)/'))..'/device_epub_history_case.lua')(
+            stage, path, host, Reader, UI, pump, invoke_menu, open_picker, unbound)
+        assert(not require('libs/libkoreader-lfs').attributes(request_marker))
+        print('PASS: device EPUB '..stage..', local book history and independent native positions')
+        return
+    end
     local marker=home..'/device-epub-position'
     local function save_position(reader)
         local receipt=assert(io.open(marker,'w'))

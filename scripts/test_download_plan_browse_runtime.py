@@ -13,7 +13,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--koreader', type=Path, required=True)
     parser.add_argument('--candidate', type=Path, required=True)
+    suites = {'task-lists': ('save', 'reopen'), 'direct': ('direct', 'direct-reopen'),
+              'saved-chapters': ('saved-chapters', 'saved-chapters-reopen'),
+              'eink-chapters': ('eink-chapters', 'eink-chapters-reopen'),
+              'home-queue': ('home-queue', 'home-queue-reopen')}
+    parser.add_argument('--suite', choices=suites, help='run just this sequence of offline checks')
     args = parser.parse_args()
+    stages = suites[args.suite] if args.suite else sum(suites.values(), ())
     runtime = args.koreader.resolve()
     source = Path(__file__).resolve().parent.parent
     probe = source / 'spec/koreader/download_plan_browse_probe.lua'
@@ -28,7 +34,7 @@ def main():
                        EMULATE_READER_H=str(height), EMULATE_READER_DPI=str(dpi),
                        SDL_VIDEODRIVER='dummy', LD_LIBRARY_PATH=str(runtime / 'libs'))
             indexed = make_indexed_book(Path(root))
-            for stage in ('save', 'reopen', 'direct', 'direct-reopen'):
+            for stage in stages:
                 code, out, repaint = run_child(
                     [str(runtime / 'luajit'), str(probe), str(source), stage, str(indexed)], env, b'', runtime)
                 output = out.decode(errors='replace')

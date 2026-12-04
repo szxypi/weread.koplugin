@@ -102,6 +102,17 @@ host:showHomeQuickSettings()
 find(host._home_controls_menu.items,'Open local EPUB').callback()
 expect(epub_host==host and not host._home_controls_menu,'home menu did not dismiss before choosing an EPUB')
 package.loaded['weread.ui.device_epub']=nil
+local queue_opens=0
+package.loaded['weread.ui.download_library']={show_unfinished=function(selected)
+    assert(selected==host and not host._home_controls_menu)
+    queue_opens=queue_opens+1
+end}
+host:showHomeQuickSettings()
+find(host._home_controls_menu.items,'Unfinished downloads').callback()
+local queue_layout=Layout.normalize({shortcuts={'unfinished_downloads'}})
+host:homeShortcuts(queue_layout)[1].callback()
+expect(queue_opens==2,'the quick settings and configured button must open the same queue')
+package.loaded['weread.ui.download_library']=nil
 local screenshot_host
 package.loaded['weread.ui.delayed_screenshot']={show=function(selected) screenshot_host=selected end}
 host:showHomeQuickSettings()
@@ -257,6 +268,7 @@ do
     local record, local_redraws, flushes = first, 0, 0
     G_reader_settings = {
         readSetting = function(_, key) assert(key == "weread_device_epub_recent"); return record end,
+        saveSetting = function(_, key, value) assert(key == "weread_device_epub_recent"); record = value end,
         delSetting = function(_, key) assert(key == "weread_device_epub_recent"); record = nil end,
         flush = function() flushes = flushes + 1 end,
     }
@@ -283,7 +295,7 @@ do
     expect(record == second and local_redraws == 1, "suspended settings changed a recent book")
     host._weread_suspended = nil
     valid.callback()
-    expect(not record and flushes == 1 and local_redraws == 2 and not host.shelf_view.recent,
+    expect(recent.list(host)[1].path == second.path and flushes == 1 and local_redraws == 2 and not host.shelf_view.recent,
         "the forgotten shortcut was still visible on the home page")
     valid.callback()
     expect(flushes == 1 and local_redraws == 2, "an already closed menu acted twice")

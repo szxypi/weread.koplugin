@@ -2,6 +2,7 @@
 return function(stage, path, host, Reader, FM, UI, pump, invoke_menu, open_picker)
     local id = '900001'
     local dir = assert(path:match('^(.*)/'))
+    local companion = dir..'/companion.epub'
     local receipt = os.getenv('KO_HOME')..'/indexed-epub-positions'
     if stage == 'managed-switch' then
         assert(host.settings:update_auth{account={user_vid='900000', name='Synthetic'},
@@ -13,11 +14,11 @@ return function(stage, path, host, Reader, FM, UI, pump, invoke_menu, open_picke
         assert(host.library_db:cacheShelf({book}, {}))
     end
     local account = assert(host.library_db:accountKey())
-    local function opened(previous)
+    local function opened(previous, expected)
         pump(function()
             local reader = Reader.instance
             return reader and reader ~= previous and reader.weread and reader.document
-                and reader.document.file == path and not reader.postReaderReadyCallback
+                and reader.document.file == (expected or path) and not reader.postReaderReadyCallback
         end, 'indexed book did not open')
         return Reader.instance
     end
@@ -52,12 +53,50 @@ return function(stage, path, host, Reader, FM, UI, pump, invoke_menu, open_picke
         local out = assert(io.open(receipt, 'w'))
         assert(out:write(account_pointer, '\n', local_pointer))
         assert(out:close())
-        device:onClose(false)
+        chooser, file = open_picker(function() invoke_menu(device.weread, 'Open local EPUB') end, companion)
+        chooser:onMenuSelect(file)
+        local other = opened(device, companion)
+        assert(other.weread._device_epub_document == other.document and not other.weread:detectWeReadBook())
+        other:onClose(false)
     else
         local src = assert(io.open(receipt, 'r'))
         local account_pointer, local_pointer = src:read('*l'), src:read('*a')
         src:close()
         assert(managed.rolling.xpointer == account_pointer, 'the account inherited the device position')
+        invoke_menu(managed.weread, 'Local reading history')
+        local menu = assert(UI:getTopmostVisibleWidget())
+        assert(menu.item_table[1].record.path == companion and menu.item_table[2].record.path == path,
+            'an ordinary account open reordered the local reading history')
+        UI:forceRePaint()
+        local item = assert(menu.item_group[2])
+        assert(item.entry == menu.item_table[2])
+        local d = item.dimen
+        local pos = require('ui/geometry'):new{x=d.x+math.floor(d.w/2), y=d.y+math.floor(d.h/2)}
+        UI:sendEvent(require('ui/event'):new('Gesture', {ges='tap', pos=pos}))
+        local history_reader = opened(managed)
+        standalone(history_reader)
+        assert(history_reader.rolling.xpointer == local_pointer, 'the older history entry inherited the account position')
+        next_page(history_reader)
+        local_pointer = assert(history_reader.rolling.xpointer)
+        history_reader:onFlushSettings()
+        assert(history_reader.doc_settings:readSetting('weread_account_locations').entries[account].xpointer == account_pointer)
+        history_reader:onClose(false)
+        if not FM.instance then FM:showFiles(dir) end
+        local plugin = FM.instance.weread
+        invoke_menu(plugin, 'Bookshelf')
+        pump(function() return plugin.shelf_view and plugin.shelf_view.books[1] end, 'saved shelf missing')
+        local shelf = plugin.shelf_view
+        local book = assert(shelf.books[1])
+        assert(#shelf.books==1 and book.bookId==id)
+        dofile(assert(arg[0]:match('^(.*)/'))..'/tap_book_cell.lua')(shelf,book)
+        pump(function() return plugin._book_detail_view end, 'shelf book details missing')
+        UI:forceRePaint()
+        local read = plugin._book_detail_view._footer_actions[3]
+        assert(read.text == require('weread.lib.plugin_util').tr('▤ Read'))
+        read:onTapFooterAction()
+        managed = opened(history_reader)
+        assert(managed.weread:detectWeReadBook()==id and not managed.weread._device_epub_document)
+        assert(managed.rolling.xpointer==account_pointer, 'reading via history changed the shelf reading position')
         managed:onClose(false)
         if not FM.instance then FM:showFiles(dir) end
         local manager = FM.instance.weread

@@ -985,12 +985,12 @@ function LibraryDB:getChapters(book_id, with_revision)
 end
 
 -- Resolve metadata by primary key without decoding the rest of the catalog.
-local function selected_chapters(self, book_id, ids, with_positions)
+local function selected_chapters(self, book_id, ids, with_positions, with_revision)
     if not book_id or type(ids)~='table' or #ids==0 then return {} end
     local db=self:openRead()
     if not db then return nil end
     local titles,positions={},with_positions and {}
-    local stmt,previous_size
+    local stmt,previous_size,revision
     local batch_size=256
     local transaction=with_positions or #ids>batch_size
     local ok=pcall(function()
@@ -1002,6 +1002,7 @@ local function selected_chapters(self, book_id, ids, with_positions)
             local present=stmt:bind(tostring(book_id)):step()
             close_statement(stmt);stmt=nil
             if not present then error('catalog absent') end
+            if with_revision then revision=chapter_revision(db,tostring(book_id)) end
         end
         for first=1,#ids,batch_size do
             local last=math.min(first+batch_size-1,#ids)
@@ -1037,7 +1038,7 @@ local function selected_chapters(self, book_id, ids, with_positions)
     end)
     close_statement(stmt)
     pcall(db.close,db)
-    if ok then return titles,positions end
+    if ok then return titles,positions,revision end
 end
 
 function LibraryDB:getChapterTitles(book_id, ids)
@@ -1045,8 +1046,8 @@ function LibraryDB:getChapterTitles(book_id, ids)
     return titles
 end
 
-function LibraryDB:getChapterTitlePositions(book_id, ids)
-    return selected_chapters(self,book_id,ids,true)
+function LibraryDB:getChapterTitlePositions(book_id, ids, with_revision)
+    return selected_chapters(self,book_id,ids,true,with_revision)
 end
 
 return LibraryDB

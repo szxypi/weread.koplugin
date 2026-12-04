@@ -196,6 +196,8 @@ do
     assert(Recent.recent(host).path==other and flushes==2)
     assert(Recent.forget(host,next_row) and not Recent.recent(host))
     assert(not Recent.forget(host,next_row) and not Picker.resume(host,next_row) and entries[other])
+    local list=Recent.list(host)
+    assert(#list==2 and list[1].path==other and list[2].path==path)
 end
 do
     local host=fixture()
@@ -228,5 +230,90 @@ do
         return false
     end
     assert(not Picker.resume(host,row) and not Recent.recent(host))
+end
+-- Legacy records stay reachable on disk until an explicit user operation. Menu
+-- snapshots do not touch files, and identical display names do not conflate books.
+do
+    local host=fixture()
+    local normal="weread_device_epub_recent"
+    local legacy={path=path,title="Shared",stamp="1:3:200:5:6",checksum="sample"}
+    saved[normal]=legacy
+    local old_home=assert(Recent.recent(host))
+    local old_row=assert(Recent.list(host)[1])
+    assert(Recent.matches(host,old_home) and Recent.matches_entry(host,old_row))
+    local other="/books/second.epub"
+    entries[other]={mode="file",size=202,ino=4,dev=1,modification=5,change=6}
+    host.doc_props={title="Shared"}
+    select_file(host,other)
+    assert(not Recent.matches(host,old_home) and Recent.matches_entry(host,old_row))
+    local copied=Recent.list(host)
+    assert(#copied==2 and copied[1].title==copied[2].title)
+    copied[1].title="Changed by a caller"
+    assert(not Recent.forget_entry(host,copied[1]) and Recent.list(host)[1].title=="Shared")
+    local checkpoint=samples
+    local live=entries
+    entries=nil -- This fails if listing consults any path on disk.
+    assert(#Recent.list(host)==2 and Recent.matches_entry(host,old_row))
+    entries=live
+    assert(samples==checkpoint and saved[normal].entries[2]==legacy)
+
+    local current=assert(Recent.recent(host))
+    assert(Recent.forget(host,current) and not Recent.recent(host) and #Recent.list(host)==2)
+    assert(not Picker.resume(host,current) and Picker.resume_entry(host,old_row))
+    assert(Recent.recent(host).path==path and #Recent.list(host)==2)
+    assert(Recent.forget_entry(host,old_row) and Recent.recent(host).path==other and entries[path])
+    select_file(host,path)
+    assert(not Recent.matches_entry(host,old_row) and not Picker.resume_entry(host,old_row))
+    host.settings.mock_endpoint="http://127.0.0.1"
+    select_file(host,path)
+    local mock=Recent.list(host)
+    host.settings.mock_endpoint=nil
+    assert(not Recent.forget_entry(host,mock[1]) and not Picker.resume_entry(host,mock[1]))
+    assert(#Recent.list(host)==2 and Recent.recent(host).path==path)
+end
+do
+    local host=fixture()
+    local files={}
+    for i=1,15 do
+        files[i]="/books/test-"..i..".epub"
+        entries[files[i]]={mode="file",size=200,ino=i+10,dev=1,modification=5,change=6}
+        select_file(host,files[i])
+    end
+    local list=Recent.list(host)
+    assert(#list==12 and list[1].path==files[15] and list[12].path==files[4])
+    local removed=entries[files[15]]
+    entries[files[15]]=nil
+    local fallback=assert(Recent.recent(host))
+    assert(fallback.path==files[14] and #Recent.list(host)==12 and not Picker.resume_entry(host,list[1]))
+    entries[files[15]]=removed
+    assert(not Picker.resume(host,fallback))
+    assert(Picker.resume_entry(host,list[12]) and Recent.recent(host).path==files[4])
+    assert(Recent.list(host)[12].path==files[5] and #Recent.list(host)==12)
+    -- Changing an older file after opening the menu may never open a different
+    -- recent book, or promote the replaced file.
+    entries[files[14]].checksum="replacement"
+    assert(not Picker.resume_entry(host,list[2]) and Recent.recent(host).path==files[4])
+    assert(Recent.forget_entry(host,list[2]) and entries[files[14]])
+end
+do
+    local host=fixture()
+    select_file(host,path)
+    local row=Recent.list(host)[1]
+    host.openFile=function(_,_,_,_,_,options)
+        assert(options.dispatch_guard(false) and Recent.forget_entry(host,row))
+        assert(not options.dispatch_guard(true))
+        return false
+    end
+    assert(not Picker.resume_entry(host,row) and #Recent.list(host)==0)
+end
+do
+    local host=fixture()
+    select_file(host,path)
+    local old=Recent.list(host)[1]
+    entries[path].checksum="new book at same coarse timestamp"
+    select_file(host,path)
+    local row=assert(Recent.recent(host))
+    assert(#Recent.list(host)==1 and row.checksum==entries[path].checksum)
+    assert(not Picker.resume_entry(host,old) and Picker.resume_entry(host,row))
 end
 print("device_epub_spec: guarded chooser, native reader handoff and persistent device resume passed")

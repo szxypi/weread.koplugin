@@ -277,7 +277,10 @@ function M:showBookshelf(restore_browse_position, return_position, snapshot)
 end
 
 function M:checkpointShelfBrowse()
+    local chapters=self._saved_chapter_menu
+    if chapters and chapters._save_browse then chapters._save_browse() end
     local view=self.shelf_view
+    if view and not view._download_view and view._plan_browse_checkpoint then view._plan_browse_checkpoint() end
     if view and view._shelf_checkpoint then view._shelf_checkpoint() end
 end
 
@@ -3142,7 +3145,7 @@ local function saved_chapter_rows(host, book, book_id, unavailable_chapter, curr
     for uid in pairs(type(book.cached_chapters)=='table' and book.cached_chapters or {}) do remember(uid) end
     local checkpoints,checkpoint_catalog=require('weread.ui.checkpoint_reading').available(
         host,book_id,book,current,available,{
-            include_catalog=true,exact_version=exact_version,include_verified_versions=suggested_version~=nil})
+            include_catalog=true,exact_version=exact_version,include_verified_versions=true})
     checkpoints[unavailable_chapter or '']=nil
     for id,checkpoint in pairs(checkpoints) do
         available[id]=true
@@ -3151,9 +3154,13 @@ local function saved_chapter_rows(host, book, book_id, unavailable_chapter, curr
     end
     if #ids==0 then return rows,missing_titles,full_paths,verification() end
 
+    local edition, mixed
     local function append(id, title, position)
         if not available[id] then return end
         available[id]=false
+        local verified=versions[id] or 0
+        if edition and edition~=verified then mixed=true end
+        edition=verified
         local checkpoint_title=checkpoints[id] and checkpoints[id].title
         if type(title)~='string' or title=='' then title=checkpoint_title end
         if type(title)~='string' or title=='' then
@@ -3166,10 +3173,10 @@ local function saved_chapter_rows(host, book, book_id, unavailable_chapter, curr
     end
 
     local db=host.library_db
-    local titles,positions
+    local titles,positions,revision
     -- A dense download is cheaper to project from one sequential catalog read.
     if #ids<=512 and db and db.getChapterTitlePositions then
-        titles,positions=db:getChapterTitlePositions(book_id,ids)
+        titles,positions,revision=db:getChapterTitlePositions(book_id,ids,true)
     end
     local has_catalog=positions~=nil
     if has_catalog then
@@ -3180,8 +3187,10 @@ local function saved_chapter_rows(host, book, book_id, unavailable_chapter, curr
         end)
         for _,id in ipairs(ordered) do append(id,titles[id],positions[id]) end
     else
-        local catalog=db and db:getChapters(book_id)
+        local catalog
+        if db then catalog,revision=db:getChapters(book_id,true) end
         if type(catalog)~='table' or #catalog==0 then
+            revision=nil
             catalog=Content.load_catalog_cache(host.client,host.settings,book)
         end
         if type(catalog)~='table' or #catalog==0 then catalog=checkpoint_catalog end
@@ -3199,7 +3208,7 @@ local function saved_chapter_rows(host, book, book_id, unavailable_chapter, curr
     for _,id in ipairs(ids) do if available[id] then remaining[#remaining+1]=id end end
     table.sort(remaining, function(a,b) return #a < #b or #a == #b and a < b end)
     for _,id in ipairs(remaining) do append(id) end
-    return rows,missing_titles,full_paths,verification()
+    return rows,missing_titles,full_paths,verification(),not mixed and revision or nil,edition
 end
 
 local function earlier_saved_chapter_rows(host,book,book_id,reader,current)
@@ -3302,7 +3311,7 @@ local function saved_chapter_anchor(host,book_id,reader)
     end}
 end
 
-local function show_saved_chapter_list(self, source, rows, suggested)
+local function show_saved_chapter_list(self, source, rows, suggested, revision, edition)
     local reader = source.reader
     local ChapterSearch = require('weread.ui.chapter_search')
     local ChapterOpen = require('weread.ui.cached_chapter_open')
@@ -3322,8 +3331,11 @@ local function show_saved_chapter_list(self, source, rows, suggested)
             end
         end
     end
+    local Browse = require('weread.lib.saved_chapter_browse')
     local anchor = source.anchor
     if anchor and not anchor.current() then anchor=nil end
+    local saved,write_browse,same_catalog = Browse.open(self,source,revision,anchor,edition)
+    local restoring,selected_uid,focus_at_selection
     local suggested_chapter = suggested and rows[suggested]
     local unavailable_label = _('Unavailable offline')
     -- Keep chapter titles visible when a page displays only one item.
@@ -3382,8 +3394,16 @@ local function show_saved_chapter_list(self, source, rows, suggested)
         local focus = menu:getFocusItem()
         return {first=menu:getFirstVisibleItemIndex(), focus=focus and focus.entry and focus.idx}
     end
-    local function rebuild(position)
+    local function save()
+        if not write_browse or restoring or not current() then return end
+        local position=Browse.position(menu.item_table,browse_position())
+        if selected_uid and position.focus==focus_at_selection then position.focus=selected_uid end
+        if query=='' then write_browse(query,position)
+        else write_browse(query,unfiltered_position,position) end
+    end
+    local function rebuild(position, remembered)
         local entries = items()
+        if remembered then position=Browse.resolve(entries,remembered) end
         local focus = position and position.focus
         menu.subtitle=query~='' and T(_('Chapter filter: %1'),query) or subtitle
         menu.itemnumber=focus
@@ -3391,13 +3411,19 @@ local function show_saved_chapter_list(self, source, rows, suggested)
         menu.itemnumber=nil
     end
     local initial_items,initial_index=items()
-    initial_index=suggested or initial_index
+    local base_index = saved and Browse.resolve(initial_items,saved.base)
+    initial_index=suggested or base_index and (base_index.focus or base_index.first) or initial_index
     local title=_(earlier and 'Read saved chapters · Earlier version' or 'Downloaded chapters')
     local empty=_(earlier and 'No verified chapters are available to read offline.' or 'No downloaded chapters found.')
     menu = self:showList(title, initial_items, empty, {
         left_icon='appbar.search', subtitle=subtitle, on_choice=function(entry)
             local chapter = active_chapter(entry)
             if not current() or menu._shelf_popup or not chapter or chapter.unavailable then return end
+            restoring=nil
+            selected_uid=chapter.chapterUid
+            local focus=menu:getFocusItem()
+            focus_at_selection=focus and focus.entry and focus.entry.chapter_id
+            save()
             ChapterSearch.cancel(self, menu)
             if is_current_chapter(chapter) then
                 if anchor.current() then UIManager:close(menu)
@@ -3449,16 +3475,20 @@ local function show_saved_chapter_list(self, source, rows, suggested)
     })
     if not menu then return end
     self._saved_chapter_menu = menu
+    if initial_index then ChapterSearch.focus_entry(menu,initial_index) end
+    menu._save_browse=save
     local on_goto_page=menu.onGotoPage
     menu.onGotoPage=function(widget,page,...)
-        if widget.page~=page then
+        local changed=widget.page~=page
+        if changed then
+            if restoring then ChapterSearch.cancel(self,menu);restoring=nil end
+            selected_uid=nil
             page_generation=page_generation+1
             ChapterOpen.cancel(self,widget)
         end
-        return on_goto_page(widget,page,...)
-    end
-    if initial_index then
-        ChapterSearch.focus_entry(menu,initial_index)
+        local result=on_goto_page(widget,page,...)
+        if changed then save() end
+        return result
     end
     menu.onMenuHold = function(_menu, entry)
         if reader then return true end
@@ -3483,25 +3513,44 @@ local function show_saved_chapter_list(self, source, rows, suggested)
         return true
     end
     menu.onLeftButtonTap = function()
+        if restoring then ChapterSearch.cancel(self,menu);restoring=nil end
         ChapterSearch.prompt(self, menu, query, current, filter_titles, function(value, indices, title_counts)
-            if query=='' then unfiltered_position=browse_position() end
+            if query=='' then unfiltered_position=Browse.position(menu.item_table,browse_position()) end
+            selected_uid=nil
             query, matches, counts = value, indices, title_counts
-            rebuild(query=='' and unfiltered_position or nil)
+            -- On clear, resolve against the full catalog, not the old filtered rows.
+            local base=query=='' and unfiltered_position
+            rebuild(nil,base)
             if query=='' then unfiltered_position=nil end
+            save()
         end,#rows,function(index)
             page_generation=page_generation+1
             ChapterOpen.cancel(self,menu)
+            selected_uid=nil
             if matches then
                 query,matches,counts,unfiltered_position='',nil,nil,nil
                 rebuild({focus=index})
             else
                 ChapterSearch.focus_entry(menu,index)
             end
+            save()
         end)
         return true
     end
+    if saved and saved.query~='' then
+        unfiltered_position=saved.base
+        restoring=true
+        ChapterSearch.submit(self,menu,saved.query,current,filter_titles,function(value,indices,title_counts)
+            if same_catalog() then
+                query,matches,counts=value,indices,title_counts
+                rebuild(nil,saved.filtered)
+            end
+            restoring=nil
+        end)
+    end
     local on_close = menu.onCloseWidget
     menu.onCloseWidget = function(widget,...)
+        save()
         ChapterSearch.cancel(self, widget)
         ChapterOpen.cancel(self,widget)
         if self._saved_chapter_menu == widget then self._saved_chapter_menu = nil end
@@ -3579,12 +3628,12 @@ function M:showSavedChapters(book_id, detail, reader, on_empty)
     local function scan()
         local book=source.load_book()
         if not book then return {missing=true} end
-        local rows,verification
+        local rows,verification,revision,edition
         if reader and reader.earlier_version then
             rows=earlier_saved_chapter_rows(self,book,book_id,reader,request_current)
         else
             local missing_titles,full_paths
-            rows,missing_titles,full_paths,verification=saved_chapter_rows(self,book,book_id,
+            rows,missing_titles,full_paths,verification,revision,edition=saved_chapter_rows(self,book,book_id,
                 reader and reader.unavailable_chapter,request_current,not reader,reader and reader.exact_version,
                 reader and reader.adjacent and reader.adjacent.version)
             if #missing_titles>0 then
@@ -3596,7 +3645,7 @@ function M:showSavedChapters(book_id, detail, reader, on_empty)
             end
         end
         local suggested=nearest_saved_chapter(self,reader,rows,source)
-        return {rows=rows,verification=verification,suggested=suggested}
+        return {rows=rows,verification=verification,suggested=suggested,revision=revision,edition=edition}
     end
     local transfer=require('weread.lib.saved_chapter_transfer')
     local receive,finish=transfer.reader()
@@ -3616,7 +3665,7 @@ function M:showSavedChapters(book_id, detail, reader, on_empty)
         else
             local suggested=result.suggested
             if suggested and not source.adjacent_current(source.load_book()) then suggested=nil end
-            if request_current() then show_saved_chapter_list(self,source,result.rows,suggested) end
+            if request_current() then show_saved_chapter_list(self,source,result.rows,suggested,result.revision,result.edition) end
         end
     end
     local called,started=pcall(worker.start_stream,worker,function(send)

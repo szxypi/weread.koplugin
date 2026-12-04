@@ -41,6 +41,12 @@ function M:onShowWeReadBookshelf()
     return true
 end
 
+function M:onShowWeReadUnfinishedDownloads()
+    cancel_pending_note(self)
+    require('weread.ui.download_library').show_unfinished(self)
+    return true
+end
+
 function M:onShowWeReadLocalBookshelf()
     cancel_pending_note(self)
     self:showWereadCollection()

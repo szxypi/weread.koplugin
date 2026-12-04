@@ -1,67 +1,134 @@
--- The most recent explicit device open belongs to KOReader's local profile.
--- Each environment has its own key. No WeRead account or book index is involved.
+-- Explicit opens are local to the device and its current real or mock profile.
 local M = {}
-local verified
+local LIMIT = 12
+local snapshots = setmetatable({}, {__mode="k"})
+local verified = setmetatable({}, {__mode="k"})
 
 local function key(host)
     return host.settings.mock_endpoint and "weread_mock_device_epub_recent" or "weread_device_epub_recent"
 end
 
+local function valid(row)
+    return type(row) == "table" and type(row.path) == "string" and row.path:sub(1, 1) == "/"
+        and not row.path:find("%z") and row.path:lower():match("%.epub$")
+        and type(row.title) == "string" and row.title ~= "" and type(row.stamp) == "string"
+        and type(row.checksum) == "string"
+end
+
 local function saved(host)
-    if host and host.settings and G_reader_settings and G_reader_settings.readSetting then
-        local value = G_reader_settings:readSetting(key(host))
-        if type(value) == "table" and type(value.path) == "string" and value.path:sub(1, 1) == "/"
-            and not value.path:find("%z") and value.path:lower():match("%.epub$")
-            and type(value.title) == "string" and value.title ~= "" and type(value.stamp) == "string"
-            and type(value.checksum) == "string" then
-            return value
+    local rows = {}
+    if not (host and host.settings and G_reader_settings and G_reader_settings.readSetting) then return rows end
+    local value = G_reader_settings:readSetting(key(host))
+    if valid(value) then return {value}, false, value end -- Original single-book shortcut.
+    if type(value) ~= "table" or value.version ~= 1 or type(value.entries) ~= "table" then return rows end
+    local seen = {}
+    for i = 1, math.min(#value.entries, LIMIT) do
+        local row = value.entries[i]
+        if valid(row) and not seen[row.path] then
+            rows[#rows+1] = row
+            seen[row.path] = true
         end
+    end
+    return rows, value.hidden == true, value
+end
+
+local function store(host, rows, hidden)
+    if #rows == 0 then G_reader_settings:delSetting(key(host))
+    else G_reader_settings:saveSetting(key(host), {version=1, entries=rows, hidden=hidden or nil}) end
+    G_reader_settings:flush()
+end
+
+local function snapshot(host, row, home)
+    local copy = {path=row.path, title=row.title, stamp=row.stamp, checksum=row.checksum}
+    -- Bind callbacks to their original settings row. Forgetting and then adding
+    -- the same file again creates a new entry, even if its metadata is identical.
+    snapshots[copy] = {key=key(host), row=row, home=home}
+    return copy
+end
+
+local function same(host, row, expected)
+    local proof = snapshots[expected]
+    return type(expected) == "table" and row.path == expected.path and row.stamp == expected.stamp
+        and row.title == expected.title and row.checksum == expected.checksum
+        and (not proof or proof.key == key(host) and proof.row == row)
+end
+
+local function entry_index(host, rows, expected)
+    for i, row in ipairs(rows) do
+        if same(host, row, expected) then return i end
     end
 end
 
-local function same(first, second)
-    return first and type(second) == "table" and first.path == second.path and first.stamp == second.stamp
-        and first.title == second.title and first.checksum == second.checksum
-end
-
 local function current_stamp(row, recheck)
-    if not row or require("ffi/util").realpath(row.path) ~= row.path then return end
+    if require("ffi/util").realpath(row.path) ~= row.path then return end
     local open = require("weread.ui.cached_chapter_open")
     local stamp = open.stamp(row.path)
     if not open.same_opened_file(stamp, row.stamp) then return end
     if not recheck then
-        if row.stamp == stamp then return stamp end
-        if verified and verified.path == row.path and verified.stamp == stamp then
-            if verified.checksum == row.checksum then return stamp end
+        local cached = verified[row]
+        if cached and cached.stamp == stamp then
+            if cached.checksum == row.checksum then return stamp end
             return
         end
+        if row.stamp == stamp then return stamp end
     end
-    -- Native history touches ctime. Resolve that case with KOReader's bounded
-    -- content sample, then reuse it while drawing the same unchanged file.
+    -- Native history touches ctime. Reuse KOReader's bounded content sample
+    -- when drawing the same unchanged file, and recheck on explicit opens.
     local checksum = require("util").partialMD5(row.path)
     if checksum and open.stamp(row.path) == stamp then
-        verified = { path = row.path, stamp = stamp, checksum = checksum }
+        verified[row] = {stamp=stamp, checksum=checksum}
         if checksum == row.checksum then return stamp end
     end
 end
 
+function M.list(host)
+    local result = {}
+    for i, row in ipairs(saved(host)) do result[i] = snapshot(host, row) end
+    return result
+end
+
+function M.matches_entry(host, expected)
+    return entry_index(host, saved(host), expected) ~= nil
+end
+
+function M.entry_stamp(host, expected)
+    local rows = saved(host)
+    local i = entry_index(host, rows, expected)
+    if i then return current_stamp(rows[i], true) end
+end
+
+function M.forget_entry(host, expected)
+    local rows, hidden = saved(host)
+    local i = entry_index(host, rows, expected)
+    if not i then return false end
+    table.remove(rows, i)
+    store(host, rows, hidden)
+    return true
+end
+
 function M.recent(host, recheck)
-    local row = saved(host)
-    local stamp = current_stamp(row, recheck)
-    if stamp then
-        -- Give each view a snapshot; callers must never mutate the persisted table.
-        return { path = row.path, title = row.title, stamp = row.stamp, checksum = row.checksum }, stamp
+    local rows, hidden, state = saved(host)
+    if hidden then return end
+    for _, row in ipairs(rows) do
+        local stamp = current_stamp(row, recheck)
+        if stamp then return snapshot(host, row, state), stamp end
     end
 end
 
 function M.matches(host, expected)
-    return same(saved(host), expected) == true
+    local rows, hidden, state = saved(host)
+    local proof = snapshots[expected]
+    if hidden or proof and proof.home and proof.home ~= state then return false end
+    for _, row in ipairs(rows) do
+        if same(host, row, expected) then return true end
+        if current_stamp(row) then break end
+    end
+    return false
 end
 
 function M.forget(host, expected)
     if not M.matches(host, expected) then return false end
-    G_reader_settings:delSetting(key(host))
-    G_reader_settings:flush()
+    store(host, saved(host), true)
     return true
 end
 
@@ -82,14 +149,29 @@ function M.remember(host, path, stamp)
     local filename = path:match("([^/]+)$")
     local title = label(props.display_title) or label(props.title) or label(filename:sub(1, -6)) or label(filename)
     if not title then return end
-    local previous = saved(host)
-    if previous and previous.path == path and previous.title == title and current_stamp(previous) == current then return end
-    local checksum = require("util").partialMD5(path)
-    if not checksum or current ~= open.stamp(path) then return end
-    verified = { path = path, stamp = current, checksum = checksum }
-    local row = { path = path, stamp = current, title = title, checksum = checksum }
-    G_reader_settings:saveSetting(key(host), row)
-    G_reader_settings:flush()
+    local rows, hidden = saved(host)
+    local entry
+    for i, row in ipairs(rows) do
+        if row.path == path then
+            -- An explicit file-picker open can intentionally select a replacement.
+            -- Some devices report file times only to the nearest second.
+            if row.title == title and current_stamp(row, true) == current then
+                if i == 1 and not hidden then return end
+                entry = row
+            end
+            table.remove(rows, i)
+            break
+        end
+    end
+    if not entry then
+        local checksum = require("util").partialMD5(path)
+        if not checksum or current ~= open.stamp(path) then return end
+        entry = {path=path, stamp=current, title=title, checksum=checksum}
+        verified[entry] = {stamp=current, checksum=checksum}
+    end
+    table.insert(rows, 1, entry)
+    if #rows > LIMIT then table.remove(rows) end
+    store(host, rows)
 end
 
 return M

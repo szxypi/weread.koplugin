@@ -218,6 +218,7 @@ end
 function M.cancel(host,catalog_view,collected)
     local ctx=host._native_direct_reading
     if not ctx or catalog_view and ctx.catalog_owner~=catalog_view then return end
+    if ctx.save_browse then ctx.save_browse() end
     host._native_direct_reading=nil
     if host._native_direct_worker then host._native_direct_worker:cancel(collected)
     elseif collected then collected() end
@@ -279,6 +280,8 @@ function M.start(host,book,view,options)
     if not id then return false end
     local offline_notice=cached and options.offline_notice
     local offline=cached or not connected(host)
+    local browse=cached and require('weread.lib.native_saved_browse')
+    if browse and not browse.manual(options) then browse=nil end
     local repair_images=type(options)=='table' and options.repair_images==true
     local batch=repair_images or type(options)=='table' and options.batch==true
     local resume_plan=type(options)=='table' and options.resume_plan or nil
@@ -701,7 +704,7 @@ function M.start(host,book,view,options)
             end})
         if not started then unavailable() end
     end
-    show_chapter_menu=function(rows,picker,saved_outline,cloud_chapter,standard_copy)
+    show_chapter_menu=function(rows,picker,saved_outline,cloud_chapter,standard_copy,edition)
         if #rows==0 then
             if saved_plan then fail('No saved E-Ink chapters are available in this download range.');return end
             if catalog_uid then
@@ -784,6 +787,24 @@ function M.start(host,book,view,options)
         local unavailable={}
         local by_index,menu,unfiltered_position
         local matches,counts
+        local saved,write,positions
+        if browse and edition then
+            saved,write=browse.open(library,ctx,edition,anchor)
+            positions=require('weread.lib.saved_chapter_browse')
+        end
+        local restoring=saved~=nil
+        local selected_copy,focus_at_selection
+        local function save()
+            if not write or restoring or ctx.menu~=menu or not view_current() then return end
+            local focus=menu:getFocusItem()
+            local visible=positions.position(menu.item_table,{first=menu:getFirstVisibleItemIndex(),focus=focus and focus.idx})
+            if selected_copy and visible.focus==focus_at_selection then visible.focus=selected_copy end
+            if search=='' then write(search,visible)
+            else
+                local base=unfiltered_position or {}
+                write(search,{first=browse.copy_id(rows[base.index]),focus=browse.copy_id(rows[base.focus])},visible)
+            end
+        end
         local current_prefix=_('Current chapter')..' · '
         local function items()
             local result={}
@@ -806,6 +827,7 @@ function M.start(host,book,view,options)
                 elseif index==cloud_index then label=_('Cloud reading chapter')..' · '..label end
                 local item={text=label,select_enabled=not unavailable[index] and (picker~=nil or offline or row.downloadable),
                     chapter_index=index,mandatory=unavailable[index] and _('Unavailable offline') or nil,
+                    chapter_id=write and browse.copy_id(row) or nil,
                     bold=heading,indent=depth and depth*indent,
                     shortcut_icon_width=shortcut_width}
                 result[number],by_index[index]=item,item
@@ -825,9 +847,15 @@ function M.start(host,book,view,options)
                 local index=type(item)=='table' and item.chapter_index
                 if ctx.menu~=menu or ctx.busy or ctx.copy_menu or not index
                     or by_index[index]~=item or not item.select_enabled then return end
-                if reader_saved and (menu._shelf_popup or not item.idx or menu.item_table[item.idx]~=item
+                if (reader_saved or write) and (menu._shelf_popup or not item.idx or menu.item_table[item.idx]~=item
                     or menu:getPageNumber(item.idx)~=menu.page) then return end
                 if not view_current() then M.cancel(host);return end
+                if write then
+                    restoring=false
+                    local focus=menu:getFocusItem()
+                    focus_at_selection=focus and focus.entry and focus.entry.chapter_id
+                    selected_copy=item.chapter_id;save()
+                end
                 ChapterSearch.cancel(host,menu)
                 if picker then
                     if not view_current() then M.cancel(host);return end
@@ -839,6 +867,7 @@ function M.start(host,book,view,options)
                     ctx.entry=rows[index]
                     ctx.mark_unavailable=function()
                         if ctx.menu~=menu or by_index[index]~=item then return end
+                        selected_copy=nil
                         unavailable[index]=true
                         if index==current_index then
                             current_index=nil
@@ -857,6 +886,14 @@ function M.start(host,book,view,options)
             end})
         if not menu then M.cancel(host);return end
         ctx.menu=menu
+        if write then
+            ctx.save_browse=save
+            local flush=menu.onFlushSettings
+            menu.onFlushSettings=function(widget,...)
+                save()
+                if flush then return flush(widget,...) end
+            end
+        end
         if reader_saved then
             local goto_page=menu.onGotoPage
             menu.onGotoPage=function(widget,page,...)
@@ -868,6 +905,7 @@ function M.start(host,book,view,options)
         end
         local closed=menu.onCloseWidget
         menu.onCloseWidget=function(widget,...)
+            save()
             ChapterSearch.cancel(host,widget)
             widget._shelf_closed=true
             Popup.close(widget)
@@ -877,11 +915,18 @@ function M.start(host,book,view,options)
         local function menu_current()
             return ctx.menu==menu and not ctx.busy and not ctx.copy_menu and view_current()
         end
-        local function filter(query,index,focus,indices,title_counts)
+        local function filter(query,index,focus,indices,title_counts,remembered)
             search,matches,counts=query,indices,title_counts
+            restoring=false
+            selected_copy=nil
+            local entries=items()
+            if remembered then
+                local at=positions.resolve(entries,remembered)
+                if at then index,focus=at.first,at.focus end
+            end
             menu.subtitle=search~='' and T(_('Chapter filter: %1'),search) or subtitle
             menu.itemnumber=focus
-            menu:switchItemTable(nil,items(),focus or index,nil,menu.subtitle)
+            menu:switchItemTable(nil,entries,focus or index,nil,menu.subtitle)
             menu.itemnumber=nil
             if search=='' then unfiltered_position=nil end
             if not offline and not picker then
@@ -891,6 +936,7 @@ function M.start(host,book,view,options)
                 online_filter=position and {query=query,first_uid=first and first.chapterUid,
                     focus_uid=focused and focused.chapterUid}
             end
+            save()
         end
         local function search_titles()
             ChapterSearch.prompt(host,menu,search,menu_current,filter_titles,function(query,indices,title_counts)
@@ -983,6 +1029,18 @@ function M.start(host,book,view,options)
             ChapterSearch.submit(host,menu,carry.query,menu_current,filter_titles,function(query,indices,title_counts)
                 filter(query,nil,nil,indices,title_counts)
             end)
+        elseif saved then
+            local base=positions.resolve(menu.item_table,saved.base) or {}
+            if saved.query~='' then
+                unfiltered_position={index=base.first or initial_index,focus=base.focus}
+                ChapterSearch.submit(host,menu,saved.query,menu_current,filter_titles,function(query,indices,title_counts)
+                    filter(query,nil,nil,indices,title_counts,saved.filtered)
+                end)
+            else
+                local index=base.focus or base.first or initial_index
+                if index then ChapterSearch.focus_entry(menu,index) end
+                restoring=false
+            end
         elseif initial_index then
             if offline and current_index or adjacent_index and rows[adjacent_index].downloadable then
                 menu.itemnumber=initial_index
@@ -1269,7 +1327,8 @@ function M.start(host,book,view,options)
                 standard_copy='retained'
             end
         end
-        return {rows=rows,saved_outline=saved_outline,standard_copy=standard_copy,recovered_orders=recovered}
+        return {rows=rows,saved_outline=saved_outline,standard_copy=standard_copy,recovered_orders=recovered,
+            browse_edition=browse and browse.edition(rows)}
     end
     function ctx.finish_queued_download(result)
         local range,store=ctx.batch_range,ctx.batch_store
@@ -1527,7 +1586,8 @@ function M.start(host,book,view,options)
                 end
                 local standard_copy=result.standard_copy
                 show_chapter_menu(rows,nil,result.saved_outline,nil,
-                    (standard_copy=='epub' or standard_copy=='paused' or standard_copy=='retained') and standard_copy or nil);return
+                    (standard_copy=='epub' or standard_copy=='paused' or standard_copy=='retained') and standard_copy or nil,
+                    result.browse_edition);return
             end
             if phase=='catalog' or phase=='offline_download_catalog' then
                 local checked=type(result)=='table' and project({book_id=result.book_id,version=result.version,

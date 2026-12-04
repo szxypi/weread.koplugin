@@ -838,6 +838,8 @@ function M:onSuspend()
     local covers=package.loaded['weread.lib.shelf_cover_bitmap_cache'];if covers then covers.clear() end
     local reconnect=package.loaded['weread.ui.native_direct_reconnect'];if reconnect then reconnect.suspend(self) end
     if self._weread_suspended then return end
+    local active_catalog = self._native_direct_reading
+    if active_catalog and active_catalog.save_browse then active_catalog.save_browse() end
     if self.checkpointShelfBrowse then self:checkpointShelfBrowse() end
     self._weread_suspended=true
     if self._unindexed_resume_job then require('weread.ui.unindexed_resume').cancel(self) end
