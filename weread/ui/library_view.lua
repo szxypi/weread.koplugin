@@ -1471,6 +1471,9 @@ function LibraryView:content()
         local actions = self.empty_actions
         if not actions and self.on_open_device_epub then
             actions = { { text = _("Open local EPUB"), callback = self.on_open_device_epub } }
+            if self.on_open_device_library then
+                actions[#actions+1] = {text=_("Local EPUB library"), callback=self.on_open_device_library}
+            end
         end
         if actions and #actions > 0 then
             for index, action in ipairs(actions) do
@@ -2196,6 +2199,7 @@ function M.show(data, callbacks)
         empty_actions = data.empty_actions,
         actions = data.actions,
         on_open_device_epub = callbacks.on_open_device_epub,
+        on_open_device_library = callbacks.on_open_device_library,
         on_resume_device_epub = callbacks.on_resume_device_epub,
         navigation = data.navigation,
         title = data.title,

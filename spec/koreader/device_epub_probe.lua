@@ -72,10 +72,34 @@ local function run()
         assert(selected,'EPUB missing from file chooser')
         return picker,selected
     end
+    if stage:match('^lib%-details%-') then
+        dofile(assert(arg[0]:match('^(.*)/'))..'/device_library_details_case.lua')(stage,path,host,Reader,UI,pump,invoke_menu,tr)
+        assert(not require('libs/libkoreader-lfs').attributes(request_marker),'local EPUB metadata requested the network')
+        print('PASS: device EPUB '..stage..', read-only embedded book information and return to library')
+        return
+    end
+    if stage:match('^lib%-open%-') then
+        dofile(assert(arg[0]:match('^(.*)/'))..'/device_library_open_case.lua')(stage,path,host,Reader,FM,UI,pump,invoke_menu,tr)
+        assert(not require('libs/libkoreader-lfs').attributes(request_marker),'the local EPUB library requested WeRead')
+        print('PASS: device EPUB '..stage..', unread shortcuts and independent local EPUB position')
+        return
+    end
     if stage:match('^favorite%-browser%-') then
         dofile(assert(arg[0]:match('^(.*)/'))..'/favorite_thought_browser_case.lua')(stage,host,UI,pump,invoke_menu)
         assert(not require('libs/libkoreader-lfs').attributes(request_marker),'favorite thoughts attempted a network request')
         print('PASS: device EPUB '..stage..', offline favorite thought browser')
+        return
+    end
+    if stage:match('^library%-') then
+        dofile(assert(arg[0]:match('^(.*)/'))..'/device_library_journey.lua')(stage,assert(arg[3]),path,host,Reader,UI,pump,invoke_menu,tr)
+        assert(not require('libs/libkoreader-lfs').attributes(request_marker),'device library requested WeRead')
+        print('PASS: device EPUB '..stage..', local library entry, file identity and offline reader')
+        return
+    end
+    if stage:match('^book%-cover%-') then
+        dofile(assert(arg[0]:match('^(.*)/'))..'/device_library_cover_case.lua')(stage,path,host,Reader,UI,pump,invoke_menu,tr)
+        assert(not require('libs/libkoreader-lfs').attributes(request_marker),'cover preview requested WeRead')
+        print('PASS: device EPUB '..stage..', offline native cover and original detail')
         return
     end
     if stage:match('^fav%-entry%-') then

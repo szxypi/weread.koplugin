@@ -37,4 +37,15 @@ for _,path in ipairs({'../escape','%2e%2e/escape','/root','x\\y','https://host/x
 end
 expect(Archive.path('OPS/','../text/a%20b.xhtml')=='text/a b.xhtml','valid relative path or percent encoding changed')
 expect(Archive.container(container:gsub('OPS/package.opf','OPS/a&amp;b.opf'))=='OPS/a&b.opf','XML attribute entity lost')
+local alternate=container:gsub('</rootfiles>','<rootfile media-type="application/oebps-package+xml" full-path="alt.opf"/></rootfiles>')
+expect(Archive.container(alternate,true)=='OPS/package.opf','default rendition changed')
+fails(function() Archive.container(alternate) end)
+local fields=Archive.book_properties('\239\187\191'..[=[<package xmlns:d="http://purl.org/dc/elements/1.1/"><metadata>
+<v:title xmlns:v="urn:vendor">Wrong title</v:title><d:title>A &amp; B</d:title>
+<d:creator>第一位</d:creator><d:creator>第二位</d:creator><d:language>zh-CN</d:language>
+<d:description>Before <em>inside</em> after <![CDATA[1 & 2]]></d:description>
+</metadata><manifest/></package>]=])
+expect(fields.title=='A & B' and fields.authors=='第一位、第二位' and fields.language=='zh-CN','incorrect fields or creator order')
+expect(fields.description=='Before inside after 1 & 2','description lost text order or CDATA')
+fails(function() Archive.book_properties('<!DOCTYPE package><package><metadata/></package>') end)
 print('PASS: translation EPUB layout ('..checks..' checks)')

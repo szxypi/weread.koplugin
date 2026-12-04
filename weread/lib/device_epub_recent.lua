@@ -87,6 +87,21 @@ function M.file_stamp(record)
     if valid(record) then return current_stamp(record, true) end
 end
 
+-- An unread book can be added to Read later without manufacturing a reading-history entry.
+-- Sample just the explicitly held file. Keep its catalog proof in memory until the action finishes.
+function M.library_entry(host, root, item)
+    local catalog = require("weread.lib.device_library_catalog")
+    if not item or item.kind ~= "file" or not catalog.current(root, item) then return end
+    local checksum = require("util").partialMD5(item.path)
+    if not checksum or not catalog.current(root, item) then return end
+    local filename = item.path:match("([^/]+)$")
+    local title = filename:sub(1, -6)
+    local record = {path=item.path, title=title ~= "" and title or filename, stamp=item.stamp, checksum=checksum}
+    if not valid(record) then return end
+    snapshots[record] = {key=key(host), directory=host.settings.data_dir, root=root, item=item}
+    return record
+end
+
 function M.list(host)
     local result = {}
     for i, row in ipairs(saved(host)) do result[i] = snapshot(host, row) end
@@ -110,6 +125,14 @@ end
 
 function M.entry_stamp(host, expected)
     local proof = snapshots[expected]
+    if proof and proof.item then
+        if proof.key == key(host) and proof.directory == host.settings.data_dir
+            and proof.item.path == expected.path and proof.item.stamp == expected.stamp
+            and require("weread.lib.device_library_catalog").current(proof.root, proof.item) then
+            return current_stamp(expected, true)
+        end
+        return
+    end
     if proof and proof.document then
         local document = host.ui and host.ui.document
         if document == proof.document and document == host._device_epub_document

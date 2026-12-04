@@ -122,6 +122,15 @@ host:showHomeQuickSettings()
 find(host._home_controls_menu.items,'Favorite thoughts').callback()
 host:homeShortcuts(Layout.normalize({shortcuts={'favorite_thoughts'}}))[1].callback()
 expect(favorite_opens==2,'favorite thoughts open from quick settings and the configured home button')
+local device_library_opens=0
+host.onShowWeReadDeviceLibrary=function(selected)
+    assert(selected==host and not host._home_controls_menu)
+    device_library_opens=device_library_opens+1
+end
+host:showHomeQuickSettings()
+find(host._home_controls_menu.items,'Local EPUB library').callback()
+host:homeShortcuts(Layout.normalize({shortcuts={'device_library'}}))[1].callback()
+expect(device_library_opens==2,'the device library opens from both home entry points')
 local queue_opens=0
 package.loaded['weread.ui.download_library']={show_unfinished=function(selected)
     assert(selected==host and not host._home_controls_menu)

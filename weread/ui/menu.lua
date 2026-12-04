@@ -61,6 +61,10 @@ function M:onDispatcherRegisterActions()
         title = _("WeRead · Local bookshelf"),
         general = true,
     })
+    Dispatcher:registerAction("weread_device_library", {
+        category = "none", event = "ShowWeReadDeviceLibrary",
+        title = _("WeRead · Local EPUB library"), general = true,
+    })
     Dispatcher:registerAction("weread_favorite_thoughts", {
         category = "none", event = "ShowWeReadFavoriteThoughts",
         title = _("WeRead · Favorite thoughts"), general = true,
@@ -133,6 +137,10 @@ function M:getMainMenuItems()
             callback = self:safeCallback(_("Bookshelf"), function()
                 self:openBookshelf()
             end),
+        },
+        {
+            text = _("Local EPUB library"),
+            callback = self:safeCallback(_("Local EPUB library"), function() self:onShowWeReadDeviceLibrary() end),
         },
         {
             text = _("Open local EPUB"),

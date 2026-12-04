@@ -422,6 +422,7 @@ function M:onPosUpdate()
 end
 
 function M:onCloseDocument()
+    if self._device_library then require('weread.ui.device_library').cancel(self) end
     if self._favorite_thoughts then require('weread.ui.favorite_thoughts').cancel(self) end
     self._personal_original_open=nil
     local departure=self._local_export_departing_document
@@ -607,6 +608,7 @@ function M:cancelOfflineShelfChecks()
 end
 
 function M:onCloseWidget()
+    if self._device_library then require('weread.ui.device_library').cancel(self) end
     if self._favorite_thoughts then require('weread.ui.favorite_thoughts').cancel(self) end
     if self._device_epub_picker then require('weread.ui.device_epub').cancel(self) end
     local notebooks=package.loaded['weread.ui.notebook_catalog'];if notebooks then notebooks.cancel(self) end
@@ -837,6 +839,7 @@ function M:stopReadReport(reason)
 end
 
 function M:onSuspend()
+    if self._device_library then require('weread.ui.device_library').cancel(self) end
     if self._favorite_thoughts then require('weread.ui.favorite_thoughts').cancel(self) end
     if self._device_epub_picker then require('weread.ui.device_epub').cancel(self) end
     local covers=package.loaded['weread.lib.shelf_cover_bitmap_cache'];if covers then covers.clear() end

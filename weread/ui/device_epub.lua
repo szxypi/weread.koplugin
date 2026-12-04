@@ -79,7 +79,7 @@ function M.resume_read_later(host, expected)
     return resume(host, expected, later.contains, later.device_stamp)
 end
 
-function M.read_later_action(host, record, current, dismiss)
+local function read_later_action(host, record, current, dismiss, verify_removal)
     if not record then return end
     local later = require("weread.lib.read_later")
     local saved, reason = later.find_device(host, record.path)
@@ -93,12 +93,14 @@ function M.read_later_action(host, record, current, dismiss)
             if dismiss then dismiss() end
             local ok, err
             if reason then err = reason
-            elseif saved and not same then err = "stale"
+            elseif saved and not same then err = "other_file"
+            elseif saved and verify_removal and not Recent.entry_stamp(host, record) then err = "unavailable"
             elseif saved then ok, err = later.remove(host, saved)
             else ok, err = later.add_device(host, record) end
             if not ok then
                 local message = err == "unavailable" and "This EPUB is no longer available."
                     or err == "full" and "Read later is full. Remove a book and try again."
+                    or err == "other_file" and "Another copy at this path is in Read later. Remove the old entry from the list first."
                     or err == "stale" and "Read later has changed. Reopen this book and try again."
                     or "Could not update Read later. Check local storage and try again."
                 return host:showInfo(_(message))
@@ -106,6 +108,25 @@ function M.read_later_action(host, record, current, dismiss)
             host:showTransientInfo(_(same and "Removed from Read later." or "Added to Read later."))
         end,
     }
+end
+
+function M.read_later_action(host, record, current, dismiss)
+    return read_later_action(host, record, current, dismiss, false)
+end
+
+function M.library_read_later_action(host, root, row, current, dismiss)
+    if host._weread_suspended or not host.ui then return end
+    local record = Recent.library_entry(host, root, row)
+    return read_later_action(host, record, current, dismiss, true)
+end
+
+function M.open_library_entry(host, root, row, current)
+    if not host.ui or host._weread_suspended or not current() then return false end
+    if not row or row.kind ~= "file" or not require("weread.lib.device_library_catalog").current(root, row) then
+        host:showInfo(_("This EPUB is no longer available."))
+        return false
+    end
+    return open_path(host, row.path, row.stamp)
 end
 
 function M.open(host)

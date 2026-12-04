@@ -285,6 +285,7 @@ function M:checkpointShelfBrowse()
 end
 
 function M:closeWeReadUI(keep_book_search)
+    if self._device_library then require('weread.ui.device_library').cancel(self) end
     if self._favorite_thoughts then require('weread.ui.favorite_thoughts').cancel(self) end
     if self._device_epub_picker then require('weread.ui.device_epub').cancel(self) end
     if self.closeCacheManagement then self:closeCacheManagement() end
@@ -1341,6 +1342,7 @@ function M:showShelfView(mode, keyword, old_view, options)
         cover_paths = cover_paths,
         cover_loading = cover_loading,
     }, {
+        on_open_device_library = function() if current() then self:onShowWeReadDeviceLibrary() end end,
         on_open_device_epub = mode == "books" and not options.on_select and #(self.shelf_regular or {}) == 0
             and not needle and not group and #multi == 0 and not next(filters) and function()
                 if current() then require('weread.ui.device_epub').open(self) end

@@ -139,6 +139,9 @@ expect(later_action and later_action.event == "ShowWeReadReadLater" and later_ac
 local favorite_action = registered.weread_favorite_thoughts
 expect(favorite_action and favorite_action.event == "ShowWeReadFavoriteThoughts" and favorite_action.general == true,
     "favorite thoughts can be assigned to a gesture in the reader and file manager")
+local device_action = registered.weread_device_library
+expect(device_action and device_action.event == "ShowWeReadDeviceLibrary" and device_action.general == true,
+    "the local EPUB library is accessible from the reader and file manager")
 local screenshot_action = registered.weread_delayed_screenshot
 expect(screenshot_action and screenshot_action.event == 'ShowWeReadDelayedScreenshot'
         and screenshot_action.general == true,

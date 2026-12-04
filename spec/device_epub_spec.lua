@@ -316,4 +316,55 @@ do
     assert(#Recent.list(host)==1 and row.checksum==entries[path].checksum)
     assert(not Picker.resume_entry(host,old) and Picker.resume_entry(host,row))
 end
+do
+    local host=fixture()
+    local open=require("weread.ui.cached_chapter_open")
+    local row={kind="file",path=path,name="个人.EPUB",stamp=open.stamp(path)}
+    package.loaded["weread.lib.device_library_catalog"]={current=function(root,item)
+        return root=="/books" and item==row and item.stamp==open.stamp(item.path)
+    end}
+    local member
+    package.loaded["weread.lib.read_later"]={
+        find_device=function() return member end,
+        add_device=function(plugin,record)
+            if not Recent.entry_stamp(plugin,record) then return nil,"unavailable" end
+            member=record
+            return record
+        end,
+        remove=function(_,saved_row)
+            assert(member==saved_row);member=nil;return true
+        end,
+    }
+    function host:showTransientInfo(text) self.notice=text end
+    local function yes() return true end
+    local function no() return false end
+    local function button(current)
+        return Picker.library_read_later_action(host,"/books",row,current)
+    end
+    assert(not Picker.open_library_entry(host,"/books",row,no) and host.opens==0)
+    local add=assert(button(yes))
+    assert(add.text=="Add to Read later" and #Recent.list(host)==0)
+    entries[path].checksum="other at same timestamp"
+    add.callback()
+    assert(not member and host.notice=="This EPUB is no longer available.")
+    button(yes).callback()
+    assert(member and member.title=="个人" and #Recent.list(host)==0 and host.opens==0 and flushes==0)
+    local remove=assert(button(yes))
+    assert(remove.text=="Remove from Read later")
+    entries[path].checksum="replaced"
+    remove.callback()
+    assert(member and host.notice=="This EPUB is no longer available.")
+    button(yes).callback()
+    assert(member and host.notice=="Another copy at this path is in Read later. Remove the old entry from the list first.")
+    entries[path].checksum=member.checksum
+    button(no).callback()
+    assert(member)
+    button(yes).callback()
+    assert(not member and #Recent.list(host)==0 and flushes==0)
+    local old_inode=entries[path].ino
+    entries[path].ino=old_inode+1
+    assert(not Picker.open_library_entry(host,"/books",row,yes) and not button(yes) and host.opens==0)
+    entries[path].ino=old_inode
+    assert(Picker.open_library_entry(host,"/books",row,yes) and host.opens==1 and #Recent.list(host)==1)
+end
 print("device_epub_spec: guarded chooser, native reader handoff and persistent device resume passed")

@@ -19,9 +19,9 @@ local function unescape(value)
     if not ok then fail('xml_entity') end
     return value
 end
-local function xml(raw)
+local function xml(raw,book_info)
     if type(raw)~='string' or #raw>M.MAX_META or raw:find('<!DOCTYPE',1,true) or raw:find('<!ENTITY',1,true) then fail('xml_invalid') end
-    local root,stack,count,at=nil,{},0,1
+    local root,stack,count,at=nil,{},0,raw:sub(1,3)=="\239\187\191" and 4 or 1
     while at<=#raw do
         local start=raw:find('<',at,true)
         local text=raw:sub(at,start and start-1 or #raw)
@@ -30,6 +30,12 @@ local function xml(raw)
         local finish
         if raw:sub(start,start+3)=='<!--' then
             finish=raw:find('-->',start+4,true);if not finish then fail('xml_invalid') end
+            at=finish+3
+        elseif book_info and raw:sub(start,start+8)=='<![CDATA[' then
+            finish=raw:find(']]>',start+9,true)
+            if not finish or #stack==0 then fail('xml_invalid') end
+            local node=stack[#stack]
+            node.text=node.text..raw:sub(start+9,finish-1):gsub('&','&amp;')
             at=finish+3
         elseif raw:sub(start,start+1)=='<?' then
             finish=raw:find('?>',start+2,true);if not finish then fail('xml_invalid') end
@@ -49,7 +55,10 @@ local function xml(raw)
             local name=full:match('([^:]+)$')
             if closing=='/' then
                 if attrs:find('%S') or not stack[#stack] or stack[#stack].full~=full then fail('xml_invalid') end
-                table.remove(stack)
+                local closed=table.remove(stack)
+                if book_info and #stack>=3 and stack[2].name=='metadata' then
+                    stack[#stack].text=stack[#stack].text..closed.text
+                end
             else
                 count=count+1;if count>20000 or #stack>=64 then fail('xml_limit') end
                 local node={name=name,full=full,attrs={},children={},text=''}
@@ -91,12 +100,42 @@ function M.path(base,href)
     if result=='' or #result>1024 then fail('path_invalid') end
     return result
 end
-function M.container(raw)
+function M.container(raw,first_rendition)
     local root=xml(raw);if root.name~='container' then fail('container_invalid') end
     local entries=children(single(root,'rootfiles'),'rootfile')
+    if first_rendition then
+        for _,entry in ipairs(entries) do
+            if entry.attrs['media-type']=='application/oebps-package+xml' then return M.path('',entry.attrs['full-path']) end
+        end
+        fail('container_invalid')
+    end
     if #entries~=1 or entries[1].attrs['media-type']~='application/oebps-package+xml' then fail('container_invalid') end
     return M.path('',entries[1].attrs['full-path'])
 end
+-- Text from the Dublin Core namespace of the default rendition. Other
+-- metadata elements can have the same local name (e.g. vendor:title).
+function M.book_properties(raw)
+    local root=xml(raw,true)
+    if root.name~='package' then fail('package_invalid') end
+    local properties,authors={},{}
+    local meta=single(root,'metadata')
+    for _,node in ipairs(meta.children) do
+        local prefix=node.full:match('^(.-):')
+        local key=prefix and 'xmlns:'..prefix or 'xmlns'
+        local namespace=node.attrs[key] or meta.attrs[key] or root.attrs[key]
+        if namespace=='http://purl.org/dc/elements/1.1/' and
+            (node.name=='title' or node.name=='creator' or node.name=='description' or node.name=='language') then
+            local value=require('weread.lib.search_query').trim(unescape(node.text))
+            if value~='' then
+                if node.name=='creator' then authors[#authors+1]=value
+                elseif not properties[node.name] then properties[node.name]=value end
+            end
+        end
+    end
+    if #authors>0 then properties.authors=table.concat(authors,'、') end
+    return properties
+end
+
 function M.plan(path,raw,book_id,identity_raw)
     if type(book_id)~='string' or #book_id>128 or not book_id:match('^[%w_-]+$') then fail('book_invalid') end
     local root=xml(raw);if root.name~='package' then fail('package_invalid') end

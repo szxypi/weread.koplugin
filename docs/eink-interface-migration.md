@@ -32,6 +32,12 @@
 离线时长补传或批注写入。
 此版本是第一阶段开发版，并非微信读书墨水屏 App 的完整功能复刻。
 
+## 本机 EPUB 书库
+
+借鉴 MiuRead 在设备上按目录浏览图书的操作，将本机 EPUB 接入现有首页、书架、稍后读和独立续读位置。目录浏览读取文件名和文件属性。搜索会进入所选目录的子目录，结果显示相对路径。隐藏目录、KOReader 的旁车目录和目录符号链接会跳过。单次扫描最多检查 24,000 个目录项、512 个目录和 32 层子目录，超出范围或部分目录不可读时会提示。 [MiuRead 本机书库](https://github.com/miumiupy98-art/miuread-koreader/blob/c1893562aa25a870b8dd076d7be062a3348f823e/miuread.koplugin/miuread/local_library.lua) · [使用方法](../README.md#本机-epub-书库)
+
+600×800 和 1264×1680 的原生 KOReader 均验证了同名文件区分、300 本连续分页、断开再接回图书目录和断网续读。用《系统架构设计师教程（第2版）》核对了内嵌书名、作者和语言。封面像素用独立的合成 EPUB 和自定义封面核对，关闭预览后保持原阅读位置。 [小屏搜索画面](validation-assets/2026-12-04/device-library-search-600.png)
+
 ## 公开想法收藏
 
 参照 MiuRead 的公开想法收藏流程，章节气泡可保存所选读者的留言。收藏使用本插件的账号书库，并接入 KOReader 原生笔记本和首页快捷入口，便于清理章节缓存后离线阅读。 [MiuRead 原功能](https://github.com/miumiupy98-art/miuread-koreader/blob/c1893562aa25a870b8dd076d7be062a3348f823e/miuread.koplugin/miuread/thought_favorites.lua) · [收藏操作](notebook-catalog.md#收藏其他读者的公开想法)

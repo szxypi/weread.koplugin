@@ -183,6 +183,7 @@ function M:showDiscoveryPage(tab, books, options)
         on_resume_device_epub = device_recent and Scope.guard(current, function()
             require("weread.ui.device_epub").resume(self, device_recent)
         end) or nil,
+        on_open_device_library = home and Scope.guard(current, function() self:onShowWeReadDeviceLibrary() end) or nil,
         on_open_device_epub = home and #books == 0 and Scope.guard(current, function()
             require('weread.ui.device_epub').open(self)
         end) or nil,

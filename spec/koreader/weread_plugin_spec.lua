@@ -122,6 +122,21 @@ describe("WeRead plugin integration", function()
             assert.equals(reader, UIManager:getTopmostVisibleWidget())
             assert.equals(2, reader:getCurrentPage())
 
+            assert.is_true(instance:onShowWeReadDeviceLibrary())
+            local library_menu = assert(instance._device_library.menu)
+            assert.equals(library_menu, UIManager:getTopmostVisibleWidget())
+            local select_folder = library_menu.item_table[1]
+            assert.equals("choose", select_folder.action)
+            library_menu:onMenuSelect(select_folder)
+            local folder_picker = assert(library_menu._shelf_popup)
+            assert.is_true(folder_picker.select_directory)
+            assert.is_false(folder_picker.select_file)
+            folder_picker:onClose()
+            assert.equals(library_menu, UIManager:getTopmostVisibleWidget())
+            library_menu:onClose()
+            assert.equals(reader, UIManager:getTopmostVisibleWidget())
+            assert.equals(2, reader:getCurrentPage())
+
             local favorites = require("weread.lib.favorite_thoughts")
             local favorite_account = assert(favorites.account(instance))
             local favorite = assert(favorites.add(instance, favorite_account, {
