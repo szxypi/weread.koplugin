@@ -1,13 +1,15 @@
 -- Global mode selector, separate from both production and mock preferences.
 -- The active snapshot is deliberately immutable until KOReader restarts.
-local DataStorage = require("datastorage")
-local LuaSettings = require("luasettings")
-
 local M = {}
 local active
 
+local function open_store()
+    local DataStorage = require("datastorage")
+    return require("luasettings"):open(DataStorage:getSettingsDir() .. "/weread-environment.lua")
+end
+
 function M.read()
-    local store = LuaSettings:open(DataStorage:getSettingsDir() .. "/weread-environment.lua")
+    local store = open_store()
     return {
         enabled = store:readSetting("enabled", false) == true,
         host = store:readSetting("host", "192.168.31.111"),
@@ -31,10 +33,16 @@ function M.endpoint(config)
     return string.format("http://%d.%d.%d.%d:%d", a, b, c, d, port)
 end
 
+function M.is_endpoint(endpoint)
+    if type(endpoint) ~= "string" then return false end
+    local host, port = endpoint:match("^http://([%d.]+):(%d+)$")
+    return host ~= nil and M.endpoint({ host = host, port = port }) == endpoint
+end
+
 function M.save(config)
     local endpoint, err = M.endpoint(config)
     if not endpoint then return nil, err end
-    local store = LuaSettings:open(DataStorage:getSettingsDir() .. "/weread-environment.lua")
+    local store = open_store()
     store:saveSetting("enabled", config.enabled == true)
     store:saveSetting("host", endpoint:match("^http://([^:]+)"))
     store:saveSetting("port", tonumber(config.port))

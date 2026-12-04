@@ -23,8 +23,9 @@ package.preload["weread.ui.download_dialog"] = function()
                 progress = dialog.current_progress,
             }
         end
-        args.reportProgress = function(dialog, progress)
+        args.reportProgress = function(dialog, progress, title)
             dialog.current_progress = progress
+            if title ~= nil then dialog:setTitle(title) end
         end
         return args
     end }
@@ -183,6 +184,27 @@ model:toggle(model.by_uid["3"]); model:toggle(model.by_uid["1"])
 picker_options.on_select(model:selection())
 assert(#chosen == 2 and chosen[1].chapterUid == "1" and chosen[2].chapterUid == "3",
     "chapter picker must allow selecting completed chapters again")
+do
+    local old_get, old_db = host.settings.get, host.library_db
+    local account, epoch = "account-a", 3
+    host.settings.get = function(self, key, default)
+        if key == "auth_epoch" then return epoch end
+        return old_get(self, key, default)
+    end
+    host.library_db = { accountKey = function() return account end }
+    host:chooseAnnotationChapters()
+    local options, previous = picker_options, chosen
+    assert(options.host == host and options.is_current(), "picker search did not receive the live plugin scope")
+    options.model:toggle(options.model.by_uid["2"])
+    account = "account-b"
+    assert(not options.is_current(), "account change did not invalidate the picker")
+    options.on_select(options.model:selection())
+    account, epoch = "account-a", 4
+    assert(not options.is_current(), "authorization change did not invalidate the picker")
+    options.on_select(options.model:selection())
+    assert(chosen == previous, "stale picker dispatched chapters after an account or authorization change")
+    host.settings.get, host.library_db = old_get, old_db
+end
 -- Current chapter uses local bounds, independent of remote UID numbering.
 context.chapters, context.ranges = {}, {}
 local starts = { 0, 8, 19, 33, 48, 65, 79, 91, 103, 1000, 1300, 1600, 1900, 2200, 2500 }
@@ -400,6 +422,23 @@ drain()
 assert(calls == previous_calls and #notices == previous_notices + 1)
 assert(notices[#notices] == "Connect to the network to download annotation data. Saved matching progress will be reused.")
 assert(prevented == allowed, "offline pause leaked the standby guard")
+
+host.settings.settings_file = "/synthetic/weread.lua"
+host.isNetworkConnected = function() return true end
+local start_job, matched = host._runAnnotationJob
+host._runAnnotationJob = function(_self, context_to_match, options)
+    assert(context_to_match == context)
+    assert(options.offline and not options.refresh and not options.clear_existing,
+        "protection must use saved annotation data without resetting it")
+    matched = true
+end
+assert(not host:canPrefetchAnnotations(), "protected Wi-Fi admitted annotation prefetch")
+host:startUnifiedAnnotationSync({ refresh = true, clear_existing = true })
+assert(matched, "protection prevented local annotation matching")
+host._runAnnotationJob = start_job
+host.settings.settings_file = nil
+host.isNetworkConnected = function() return false end
+
 -- Exercise actual context preparation, native-menu choices and persistence
 -- against SQLite, starting with no automatic title matches.
 do
@@ -672,6 +711,53 @@ do
     drain()
     assert(spawned > killed and prevented == allowed)
     WorkerSettings.capture = capture
+end
+do
+    local captured, args = {}, nil
+    host.client.capture_annotation_access = function() return captured end
+    host.requireLogin = function(_self, cookie, api) args = { cookie, api }; return true end
+    assert(host:_requireAnnotationAccess() and args[1] == true and args[2] == false,
+        "native annotation access still requested a Skill key")
+    captured = nil
+    assert(host:_requireAnnotationAccess() and args[1] == true and args[2] == true,
+        "missing native and gateway access bypassed login gate")
+    cache.auto_prefetch_next_chapter, cache.prefetch_annotations = true, true
+    host.settings = { get = function() return cache end }
+    host.isNetworkConnected = function() return true end
+    assert(not host:canPrefetchAnnotations(), "prefetch started without an annotation read channel")
+    captured = {}
+    assert(host:canPrefetchAnnotations(), "native-only authorization blocked annotation prefetch")
+end
+do
+    local path = "/cache/ready-chapter.epub"
+    local id = "900733"
+    local chapters = {{chapterUid="2",title="Recorded chapter"}}
+    local selected_book = {book_id=id,title="Cached book",cached_chapters={["2"]=path},
+        annotation_documents={[path]={clean=true,chapters=chapters}}}
+    local reads, refreshed = 0, 0
+    local opening = setmetatable({
+        ui={document={file=path,getToc=function() return {{title=chapters[1].title,xpointer="/body/chapter"}} end}},
+        settings={
+            get_book=function(_, requested, legacy)
+                assert(requested==id and legacy)
+                reads=reads+1
+                return selected_book
+            end,
+            get=function(_, key, default)
+                assert(key~="books")
+                return key=="cache" and {} or default
+            end,
+        },
+        annotation_store=store,external_annotations_db=store.legacy,
+        detectWeReadBook=function() return id end,
+        _xpointerOverlayPrototypeAvailable=function() return true end,
+        _refreshAnnotationOverlay=function() refreshed=refreshed+1 end,
+    }, {__index=Controller})
+    opening:onUnifiedAnnotationsReady()
+    local prepared=assert(opening._annotation_context)
+    assert(reads==1 and prepared.book==selected_book and opening._unified_annotations_active
+        and prepared.chapters[1]==chapters[1] and refreshed==1,
+        "automatic annotation setup reloaded the book or lost its saved chapter descriptor")
 end
 helper.cleanup()
 print("annotation_sync_controller_spec: consent, completion, cancellation, sessions and prefetch passed")

@@ -56,7 +56,7 @@ function Thoughts.apply_data(settings, book_id, chapter_uid, xhtml, underlines_d
         if type(reviews) == "table" then
             local db = ThoughtDB.open(book_dir)
             if db then
-                pcall(ThoughtDB.putReviews, db, chapter_uid, reviews)
+                pcall(ThoughtDB.putReviews, db, chapter_uid, reviews, tostring(book_id))
                 ThoughtDB.close(db)
             end
         end

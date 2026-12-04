@@ -5,7 +5,7 @@ local WeRead = {}
 
 WeRead.USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36 Edg/135.0.0.0"
 WeRead.DEFAULT_READER_TOKEN = "3c5c8717f3daf09iop3423zafeqoi"
-WeRead.SKILL_VERSION = "1.0.5"
+WeRead.SKILL_VERSION = "1.0.6"
 
 function WeRead.is_success_response(result, field)
     if type(result) ~= "table" then
@@ -191,6 +191,15 @@ function WeRead.utf8_substr(value, max_chars)
     end
 
     return text:sub(1, index - 1)
+end
+
+local xml_entities={amp='&',lt='<',gt='>',quot='"',apos="'",['#39']="'"}
+function WeRead.xml_display_text(escaped)
+    if type(escaped)~='string' or #escaped>12*1024 then return nil end
+    local value=escaped:gsub('&([#%w]+);',xml_entities)
+    if #value<=2048 and not value:find('[%z%c]') and WeRead.utf8_substr(value,#value)==value then
+        return value
+    end
 end
 
 function WeRead.make_content_params(book_id, chapter_uid, psvts, opts)

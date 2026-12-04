@@ -74,6 +74,12 @@ git -C /path/to/koreader checkout 1e2fa5f1239028ab4b37acae833cdc86a71e5258
 KOREADER_DIR=/path/to/koreader bash scripts/run_koreader_integration.sh
 ```
 
+在带有 KOReader Linux 运行环境的机器上，可直接用安装包验证本机 EPUB 续读。测试在两个模拟屏幕尺寸下启动独立的 KOReader 进程，检查断网重启后的页码和原文位置、文件移走后的首页，以及同一 EPUB 在本机与模拟账号中的各自进度。
+
+```sh
+python3 scripts/test_device_epub_runtime.py --koreader /path/to/koreader-runtime --candidate /path/to/weread.koplugin.zip
+```
+
 KOReader's test launcher requires Bash 4 or newer. The Bash 3.2 bundled with
 macOS is not sufficient; install Homebrew Bash and ensure `bash` resolves to
 that version before running the script.

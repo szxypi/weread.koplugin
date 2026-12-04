@@ -13,7 +13,7 @@ height ratio are the same settings the bottom popup uses.
 --]]
 
 local BD = require("ui/bidi")
-local ButtonDialog = require("ui/widget/buttondialog")
+local Actions = require("weread.ui.thought_popup.actions")
 local Blitbuffer = require("ffi/blitbuffer")
 local ButtonTable = require("ui/widget/buttontable")
 local CenterContainer = require("ui/widget/container/centercontainer")
@@ -55,6 +55,8 @@ local CenterThoughtPopupWidget = InputContainer:extend{
     contrast = 9,
     tap_to_page = true,
     close_callback = nil,
+    on_replies = nil,
+    on_favorite = nil,
     dialog = nil,
     page_index = 1,
 
@@ -64,6 +66,10 @@ local CenterThoughtPopupWidget = InputContainer:extend{
     _button_table = nil,
     _viewport = nil,
     container = nil,
+    onHoldThought = Actions.hold,
+    onThoughtActions = Actions.openVisible,
+    _findItemAtContentY = Actions.findItemAtContentY,
+    _showThoughtActionMenu = Actions.showMenu,
 }
 
 function CenterThoughtPopupWidget:init()
@@ -108,6 +114,7 @@ function CenterThoughtPopupWidget:init()
         local following = group.PgFwd or group.PageForward or group.PageNext or group.Right
         if previous then self.key_events.PageBack = { { previous } } end
         if following then self.key_events.PageFwd = { { following } } end
+        Actions.registerKeys(self)
     end
 
     self._pages = PageRenderer:new{
@@ -131,6 +138,7 @@ function CenterThoughtPopupWidget:onShow()
 end
 
 function CenterThoughtPopupWidget:_reopen(opts)
+    Actions.close(self)
     self.items = opts.items or {}
     if opts.doc_font_name then self.doc_font_name = opts.doc_font_name end
     if opts.doc_font_size then self.doc_font_size = opts.doc_font_size end
@@ -141,6 +149,8 @@ function CenterThoughtPopupWidget:_reopen(opts)
     if opts.tap_to_page ~= nil then self.tap_to_page = opts.tap_to_page end
     if opts.dialog then self.dialog = opts.dialog end
     self.close_callback = opts.close_callback
+    self.on_replies = opts.on_replies
+    self.on_favorite = opts.on_favorite
     self.height_ratio = math.max(0.1, math.min(0.9, self.height_ratio or 0.70))
     self.width_ratio = math.max(0.4, math.min(1.0, self.width_ratio or 0.8))
     self.width = math.floor(Screen:getWidth() * self.width_ratio)
@@ -155,10 +165,13 @@ end
 --- collapsed, overflow truncated by TitleBar), or "Thoughts" when absent.
 function CenterThoughtPopupWidget:_title()
     local abstract = self.items and self.items[1] and self.items[1].abstract
+    local title = _("Thoughts")
     if type(abstract) == "string" and abstract ~= "" then
-        return abstract:gsub("%s+", " ")
+        title = abstract:gsub("%s+", " ")
     end
-    return _("Thoughts")
+    local hint = Actions.hint(self)
+    if hint then title = title .. " · " .. hint end
+    return title
 end
 
 --- Previous / page indicator / Next button row.
@@ -310,6 +323,7 @@ function CenterThoughtPopupWidget:_syncButtons()
 end
 
 function CenterThoughtPopupWidget:onCloseWidget()
+    Actions.close(self)
     UIManager:setDirty(self, function()
         return "partial", self.container.dimen
     end)
@@ -371,88 +385,9 @@ function CenterThoughtPopupWidget:onPageFwd()
     return true
 end
 
-function CenterThoughtPopupWidget:onHoldThought(_, ges)
-    local viewport = self._viewport
-    if viewport and viewport.dimen and ges.pos:intersectWith(viewport.dimen) then
-        local content_y = (ges.pos.y - viewport.dimen.y)
-            + self._pages:getPageContentStart(self.page_index, self._page_starts)
-        local page_end = self._page_starts[self.page_index + 1] or self._pages.content_h
-        if content_y >= page_end then return true end
-        local item = self:_findItemAtContentY(content_y)
-        if item then
-            self:_showThoughtActionMenu(item)
-        end
-    end
-    return true
-end
-
-function CenterThoughtPopupWidget:_findItemAtContentY(y)
-    local pieces = self._pages and self._pages.layout and self._pages.layout.pieces
-    if not pieces then return nil end
-    local item_idx = 0
-    for _, piece in ipairs(pieces) do
-        if piece.variant == "meta" then
-            item_idx = item_idx + 1
-        end
-        if piece.kind ~= "separator" and piece.y and piece.piece_h and piece.y <= y and y < piece.y + piece.piece_h then
-            if piece.variant == "quote" then
-                return self.items and self.items[1]
-            end
-            if item_idx >= 1 and self.items and item_idx <= #self.items then
-                return self.items[item_idx]
-            end
-            return nil
-        end
-    end
-    return nil
-end
-
-function CenterThoughtPopupWidget:_showThoughtActionMenu(item)
-    local popup = self
-    local action_dialog
-    action_dialog = ButtonDialog:new{
-        buttons = {
-            {
-                {
-                    text = _("Copy"),
-                    callback = function()
-                        UIManager:close(action_dialog)
-                        popup:_copyThoughtContent(item)
-                    end,
-                },
-                {
-                    text = _("Generate QR code"),
-                    callback = function()
-                        UIManager:close(action_dialog)
-                        popup:_generateQRCode(item)
-                    end,
-                },
-            },
-        },
-    }
-    UIManager:show(action_dialog)
-end
-
-function CenterThoughtPopupWidget:_copyThoughtContent(item)
-    local text = tostring(item and item.content or "")
-    if text == "" then return end
-    if Device.hasClipboard and Device:hasClipboard() then
-        Device.input.setClipboardText(text)
-    end
-end
-
-function CenterThoughtPopupWidget:_generateQRCode(item)
-    local text = tostring(item and item.content or "")
-    if text == "" then return end
-    if Device.hasClipboard and Device:hasClipboard() then
-        Device.input.setClipboardText(text)
-    end
-    local QRMessage = require("ui/widget/qrmessage")
-    UIManager:show(QRMessage:new{
-        text = text,
-        width = Screen:getWidth(),
-        height = Screen:getHeight(),
-    })
+function CenterThoughtPopupWidget:_thoughtViewport()
+    return self._viewport, self._pages:getPageContentStart(self.page_index, self._page_starts),
+        self._page_starts[self.page_index + 1] or self._pages.content_h
 end
 
 function CenterThoughtPopupWidget:free(full)

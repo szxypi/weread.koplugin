@@ -41,6 +41,8 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           MANUAL_LABEL: ${{ inputs.package_label }}
           TARGET_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+          # Keep Release publication paused pending an approved Kindle integration.
+          NATIVE_RELEASE_ENABLED: "false"
         run: |
           set -euo pipefail
 
@@ -59,7 +61,7 @@ jobs:
           tag="v$current"
           package_label="$tag"
           if [[ "$EVENT_NAME" == "workflow_run" ]]; then
-            if ! git rev-parse --verify --quiet "refs/tags/$tag"; then
+            if [[ "$NATIVE_RELEASE_ENABLED" == "true" ]] && ! git rev-parse --verify --quiet "refs/tags/$tag"; then
               automatic_release=true
             fi
           else
@@ -77,10 +79,15 @@ jobs:
           echo "artifact_name=weread.koplugin-$package_label" >> "$GITHUB_OUTPUT"
           echo "archive=dist/weread.koplugin-$package_label.zip" >> "$GITHUB_OUTPUT"
           echo "automatic_release=$automatic_release" >> "$GITHUB_OUTPUT"
+          echo "native_release_enabled=$NATIVE_RELEASE_ENABLED" >> "$GITHUB_OUTPUT"
           echo "target_sha=$TARGET_SHA" >> "$GITHUB_OUTPUT"
 
+      - name: Explain publication hold
+        if: github.event_name == 'workflow_run' && steps.version.outputs.native_release_enabled != 'true'
+        run: echo "Native WeRead release publication is paused pending official Kindle access."
+
       - name: Explain existing release
-        if: github.event_name == 'workflow_run' && steps.version.outputs.automatic_release != 'true'
+        if: github.event_name == 'workflow_run' && steps.version.outputs.native_release_enabled == 'true' && steps.version.outputs.automatic_release != 'true'
         run: echo "Tag ${{ steps.version.outputs.tag }} already exists; no package was published."
 
       - name: Verify basic CI passed

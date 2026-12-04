@@ -53,6 +53,7 @@ function Widget:paintTo(bb, x, y)
     end
 end
 function Widget:getHeight() return self:getSize().h end
+function Widget:setText(text) self.text = text end
 function Widget:free()
     assert(not self.freed, "page widget freed twice")
     self.freed = true
@@ -110,11 +111,20 @@ package.preload["weread.lib.plugin_util"] = function()
     return { tr = function(s) return s end, T = function(s, ...) local values = {...}
         return (s:gsub("%%(%d+)", function(index) return tostring(values[tonumber(index)]) end)) end }
 end
+local scheduled = {}
 package.preload["ui/uimanager"] = function()
     return { nextTick = function(_, callback) callback() end,
+        scheduleIn = function(_, delay, callback) scheduled[callback] = delay end,
+        unschedule = function(_, callback) if callback then scheduled[callback] = nil end end,
         setDirty = function(_, widget) if widget and widget[1] then widget[1]:paintTo({}, 0, 0) end end,
-        show = function(_, widget) widget[1]:paintTo({}, 0, 0) end,
-        close = function(_, widget) widget[1]:free(); widget:onCloseWidget() end }
+        show = function(_, widget) if widget[1] then widget[1]:paintTo({}, 0, 0) end end,
+        close = function(_, widget) if widget[1] then widget[1]:free() end; widget:onCloseWidget() end }
+end
+package.preload["ui/widget/inputdialog"] = function()
+    return { new = function(_, args)
+        args.getInputText = function(dialog) return dialog.input end
+        return args
+    end }
 end
 local Selection = require("weread.lib.chapter_selection")
 local Picker = require("weread.ui.annotation_chapter_picker")
@@ -134,8 +144,33 @@ for _, size in ipairs({ { 600, 800 }, { 1072, 1448 }, { 800, 600 } }) do
     assert(view.page == math.ceil(20 / view.per_page), "current chapter opened on the wrong page")
     local bounds = view[1]:getSize()
     assert(bounds.w == width and bounds.h == height, "picker layout overflows or fails to fill the screen")
-    assert(live_buttons <= 4 * view.per_page + 5, "hidden catalog rows allocated widgets")
+    assert(live_buttons <= 4 * view.per_page + 8, "hidden catalog rows allocated widgets")
     local initial = live_buttons
+    assert(view.quick_add.enabled and not view.quick_clear.enabled, 'window controls had incorrect initial state')
+    view.quick_add.callback()
+    assert(model.count==10 and model.by_uid['20'].selected and model.by_uid['29'].selected
+        and not model.by_uid['30'].selected and view.quick_clear.enabled,
+        'quick selection did not add the current window')
+    assert(view.selected.y==#view.layout-2 and view.selected.x==1, 'quick selection lost keyboard focus')
+    view.quick_add.callback();assert(model.count==10,'quick selection was not idempotent')
+    view.quick_clear.callback();assert(model.count==0 and not view.quick_clear.enabled,'clear selection failed')
+    model:toggle(model.by_uid['1']);view:rebuild()
+    view.quick_range.callback()
+    assert(view.range_mode and not view.action_button.enabled and not view.quick_add.enabled
+        and view.hint_text.text == 'Choose the start chapter for the range.', 'range selection did not start')
+    view.layout[(20-1)%view.per_page+1][1].callback()
+    assert(view.range_start==20 and model.count==1
+        and view.hint_text.text == 'Choose the end chapter; catalog order is used.', 'range start changed selection')
+    view:onNextPage()
+    local last=(view.page-1)*view.per_page+1
+    view.layout[1][1].callback()
+    assert(not view.range_mode and model.count==last-20+2 and model.by_uid['1'].selected
+        and model.by_uid[tostring(last)].selected, 'range selection across pages failed')
+    view.quick_range.callback();view.quick_range.callback()
+    assert(not view.range_mode and model.count==last-20+2, 'cancelling range changed the selection')
+    view.quick_clear.callback();assert(model.count==0)
+    view.page=math.ceil(20/view.per_page);view:rebuild()
+    assert(live_buttons==initial,'quick selection retained old widgets')
     for _ = 1, 30 do
         view.layout[1][2].callback() -- toggle a chapter
         view:onNextPage(); view:onPrevPage()
@@ -144,7 +179,8 @@ for _, size in ipairs({ { 600, 800 }, { 1072, 1448 }, { 800, 600 } }) do
     assert(model.count == 0, "repeated toggling lost selection state")
     while view.page > 1 do view:onPrevPage() end
     view.layout[1][1].callback() -- parent selects only its own chapter
-    view.layout[2][1].callback()
+    if view.per_page==1 then view:onNextPage();view.layout[1][1].callback()
+    else view.layout[2][1].callback() end
     assert(model.count == 2 and #model:visible() == 2000)
     assert(view.action_button:getSize().h == scale(64), "fetch target is too small")
     assert(view.body[2] == view.actions and view.layout[#view.layout - 1][1] == view.action_button,
@@ -154,6 +190,24 @@ for _, size in ipairs({ { 600, 800 }, { 1072, 1448 }, { 800, 600 } }) do
     assert(chosen and #chosen == 2 and chosen[1] == chapters[1] and chosen[2] == chapters[2])
     assert(live_buttons == 0, "closing picker retained native widget resources")
 end
+local unknown_model=Selection:new({{chapterUid='1',title='One'}},{},nil,nil)
+local unknown_view=Picker.show{model=unknown_model,on_select=function() end}
+assert(not unknown_view.quick_add.enabled and not unknown_view.quick_clear.enabled,
+    'quick selection was available without a verified current chapter')
+unknown_view.layout[1][1].callback()
+assert(unknown_view.quick_clear.enabled)
+unknown_view.quick_clear.callback()
+assert(unknown_model.count==0 and unknown_view.selected.y==1,
+    'clearing without a current chapter left focus on a disabled shortcut')
+unknown_view.quick_range.callback()
+unknown_view.layout[1][1].callback();unknown_view.layout[1][1].callback()
+assert(not unknown_view.range_mode and unknown_model.count==1,
+    'range selection required an unrelated current chapter')
+unknown_view:onClose();assert(live_buttons==0)
+local unlinked_model=Selection:new({}, {}, {{title='Unlinked',xpointer='p'}})
+local unlinked_view=Picker.show{model=unlinked_model,on_select=function() end}
+assert(not unlinked_view.quick_range.enabled, 'range selection was enabled without linked chapters')
+unlinked_view:onClose();assert(live_buttons==0)
 -- Linked rows distinguish network fetches from local matching, while completed
 -- rows use the emphasized matched badge.
 width, height = 600, 800
@@ -236,4 +290,115 @@ view:onNextPage(); view:onPrevPage()
 assert(live_buttons == initial, "chooser kept old page widgets")
 view.action_button.callback(); assert(removed)
 view:onClose(); assert(live_buttons == 0)
-print("annotation_chapter_picker_spec: independent selection, editing, geometry and bounded widgets passed; peak=" .. max_buttons)
+
+local host = {
+    showInputDialog = function(_self, _dialog) end,
+    showInfo = function() error("unexpected search message") end,
+}
+local function find(picker, keyword)
+    assert(picker:onFindChapter())
+    local dialog = assert(picker._shelf_popup)
+    dialog.input = keyword
+    dialog.buttons[1][2].callback()
+    assert(not picker._shelf_popup)
+end
+local function drain()
+    for _ = 1, 1000 do
+        local next_callback, next_delay
+        for callback, delay in pairs(scheduled) do
+            if not next_delay or delay < next_delay then next_callback, next_delay = callback, delay end
+        end
+        if not next_callback then return end
+        scheduled[next_callback] = nil
+        next_callback()
+    end
+    error("search did not settle")
+end
+local chapters = {}
+for index = 1, 2000 do
+    chapters[index] = { chapterUid = tostring(index),
+        title = (index == 16 or index == 103) and "Shared chapter title" or "Local chapter " .. index }
+end
+model = Selection:new(chapters, {}, nil, 103)
+model:toggle(model.by_uid["1"])
+view = Picker.show{ host = host, model = model, on_select = function() end }
+view:rebuild(model.by_uid["103"], 1)
+local original_page, original_row = view.page, view.selected.y
+local hidden = view.layout[original_row][1].callback
+local clock, ticks = os.clock, 0
+rawset(os, "clock", function() ticks = ticks + 0.01; return ticks end)
+find(view, "  SHARED TITLE  ")
+assert(host._chapter_title_search and view.page == original_page and model.count == 1)
+drain()
+assert(view.page == 1 and view.pages == 1 and view.quick_range.enabled
+    and view.matches[1] == 16 and view.matches[2] == 103)
+assert(view.layout[1][2].text == "16. Shared chapter title" and view.layout[2][2].text == "103. Shared chapter title",
+    "duplicate local titles must show source TOC numbers")
+hidden()
+assert(model.count == 1, "a previous page's action survived the search")
+view.layout[2][1].callback()
+assert(model.count == 2 and model.by_uid["1"].selected and model.by_uid["103"].selected)
+view:onFindChapter()
+local dismissed = view._shelf_popup
+dismissed.buttons[1][3].callback()
+assert(view.search_query == "SHARED TITLE" and not view._shelf_popup and model.count == 2)
+dismissed.input = "unsupported"
+dismissed.buttons[1][2].callback()
+assert(view.search_query == "SHARED TITLE", "dismissed input applied a query")
+find(view, "Local chapter 1999"); drain()
+assert(#view.matches == 1 and view.layout[1][2].text == "Local chapter 1999")
+find(view, "no matching title")
+drain()
+assert(view.matches and #view.matches == 0 and view.pages == 1 and model.count == 2)
+find(view, "")
+assert(not view.matches and view.page == original_page and view.selected.y == original_row and view.selected.x == 1)
+assert(view.layout[original_row][2].text == "Shared chapter title")
+view.quick_range.callback(); view.layout[original_row][1].callback()
+assert(view.range_mode and view.range_start == 103)
+find(view, "shared")
+drain()
+assert(view.range_mode and view.layout[1][1].enabled and view.quick_range.enabled
+    and view.hint_text.text == "Choose the end. The range includes chapters hidden by the filter.")
+view.layout[1][1].callback()
+assert(not view.range_mode and not view.range_start and model.count == 89)
+assert(model.by_uid["1"].selected and model.by_uid["16"].selected and model.by_uid["54"].selected
+    and model.by_uid["103"].selected and not model.by_uid["15"].selected)
+view.quick_range.callback()
+view.layout[2][1].callback()
+assert(view.range_start == 103)
+find(view, "none"); drain()
+assert(#view.matches == 0 and view.range_start == 103 and view.quick_range.enabled)
+find(view, "")
+assert(view.range_mode and view.range_start == 103 and view.page == original_page)
+view.quick_range.callback()
+assert(not view.range_mode and model.count == 89)
+find(view, "cancel")
+assert(host._chapter_title_search)
+view:onClose()
+drain()
+rawset(os, "clock", clock)
+assert(not host._chapter_title_search and live_buttons == 0, "closed picker retained an active search or page widgets")
+
+choices[20].title, choices[30].title = "Matching name", "Matching name"
+choices[20].text, choices[30].text = "Matching name", "Matching name"
+choices[999].title = choices[999].text
+local chosen_match
+choices[20].callback = function() chosen_match = 20 end
+choices[30].callback = function() error("occupied choice was selectable") end
+view = Picker.show{ host = host, choices = choices, local_title = "Local chapter" }
+local choice_page = view.page
+find(view, "Matching name")
+drain()
+assert(view.matches[1] == 20 and view.matches[2] == 30 and not view.layout[2][1].enabled)
+local function choice_title(row) return row[1].label_widget[2][1][1].text end
+assert(choice_title(view.layout[1]) == "20. Matching name" and choice_title(view.layout[2]) == "30. Matching name",
+    "duplicate choices must show source catalog numbers")
+view.layout[1][1].callback()
+assert(chosen_match == 20)
+find(view, "Remote 999"); drain()
+assert(#view.matches == 1 and choice_title(view.layout[1]) == "Remote 999")
+find(view, "")
+assert(view.page == choice_page and not view.matches)
+view:onClose()
+assert(live_buttons == 0)
+print("annotation_chapter_picker_spec: search, selection, editing, geometry and bounded widgets passed; peak=" .. max_buttons)
