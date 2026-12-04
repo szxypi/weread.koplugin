@@ -112,6 +112,7 @@ end
 local function render_options(context, selection)
     local font_face = clean_text(context.font_face)
     return {text=context.text,book_title=context.book_title,book_author=context.book_author,
+        require_full_text=context.local_thought,
         font_face=font_face ~= '' and font_face or nil,template_idx=selection.template_idx,
         color_idx=selection.color_idx,background_idx=selection.background_idx}
 end
@@ -416,17 +417,23 @@ function Editor:_save_png()
         self.host:showInfo(_('Could not save the excerpt card.'));return
     end
     local ok, path, detail = pcall(Card.save, render_options(self.context, self.selection), root .. '/exports/cards')
-    if not ok or not path then self.host:showInfo(_('Could not save the excerpt card.'));return end
+    if not ok or not path then
+        self.host:showInfo(detail == 'incomplete' and _('The whole thought does not fit this template. Try another template.')
+            or _('Could not save the excerpt card.'))
+        return
+    end
     local text = require('weread.lib.plugin_util').T(_('Excerpt card saved to:\n%1'), path)
     if detail and detail.truncated then text = text .. '\n\n' .. _('Only part of the selected text fits this template.') end
     self.host:showInfo(text)
 end
 
 function Editor:_make_export_buttons(width)
-    local buttons={{{text=_('Save PNG'),callback=function() self:_save_png() end},
-        {id='share_excerpt',text=_('Send to phone'),callback=function()
+    local buttons={{{id='save_excerpt',text=_('Save PNG'),callback=function() self:_save_png() end}}}
+    if not self.context.local_thought then
+        buttons[1][2]={id='share_excerpt',text=_('Send to phone'),callback=function()
             require('weread.ui.excerpt_share').start(self.host,self,render_options(self.context,self.selection),M.current)
-        end}}}
+        end}
+    end
     if Device.input and type(Device.input.setClipboardText)=='function' then
         buttons[#buttons+1]={{id='copy_excerpt_text',text=_('Copy selected text'),callback=function()
             if not M.current(self.host,self) then return end

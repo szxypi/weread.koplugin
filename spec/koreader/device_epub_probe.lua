@@ -72,6 +72,24 @@ local function run()
         assert(selected,'EPUB missing from file chooser')
         return picker,selected
     end
+    if stage:match('^favorite%-browser%-') then
+        dofile(assert(arg[0]:match('^(.*)/'))..'/favorite_thought_browser_case.lua')(stage,host,UI,pump,invoke_menu)
+        assert(not require('libs/libkoreader-lfs').attributes(request_marker),'favorite thoughts attempted a network request')
+        print('PASS: device EPUB '..stage..', offline favorite thought browser')
+        return
+    end
+    if stage:match('^fav%-entry%-') then
+        dofile(assert(arg[0]:match('^(.*)/'))..'/favorite_thought_entry_case.lua')(stage,path,host,Reader,FM,UI,pump,invoke_menu,tr)
+        assert(not require('libs/libkoreader-lfs').attributes(request_marker),'favorite thoughts requested WeRead')
+        print('PASS: device EPUB '..stage..', offline favorite entry points and account isolation')
+        return
+    end
+    if stage:match('^favorite%-source%-') then
+        dofile(assert(arg[0]:match('^(.*)/'))..'/favorite_thought_source_case.lua')(stage,host,Reader,UI,pump,invoke_menu)
+        assert(not require('libs/libkoreader-lfs').attributes(request_marker),'favorite quote requested WeRead')
+        print('PASS: device EPUB '..stage..', saved public quote verified in offline ReaderUI')
+        return
+    end
     if stage:match('^later%-account') then
         dofile(assert(arg[0]:match('^(.*)/'))..'/read_later_account_case.lua')(
             stage, path, host, Reader, UI, pump, invoke_menu)

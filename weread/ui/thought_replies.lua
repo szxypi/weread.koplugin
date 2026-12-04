@@ -20,7 +20,7 @@ function M.cancelForPopup(host, popup)
     local owner = host._thought_reply_owner
     if owner and owner.popup == popup then M.cancel(host) end
 end
-function M.open(host, info, shown, item, popup)
+function M.open(host, info, shown, item, popup, favorite)
     M.cancel(host)
     if type(info) ~= 'table' or type(shown) ~= 'table' or type(popup) ~= 'table' then return false end
     local index
@@ -41,10 +41,17 @@ function M.open(host, info, shown, item, popup)
         end
         return true
     end
-    local selected = Source.capture(host.settings)
+    local selected
+    if not favorite then selected = Source.capture(host.settings) end
     local document = host.ui and host.ui.document
-    local account = host.library_db and host.library_db:accountKey()
+    local function account_key()
+        if favorite then return favorite.account() end
+        return host.library_db and host.library_db:accountKey()
+    end
+    local account = account_key()
+    if favorite and not favorite.current() then return false end
     if not document or not account then
+        if favorite then return false end
         if not selected or not selected.native then
             if host.native_authorization then host.native_authorization:showMenu()
             else host:showInfo(_('Thought replies need E-Ink authorization.')) end
@@ -52,7 +59,7 @@ function M.open(host, info, shown, item, popup)
         return false
     end
     local context = host._annotation_context
-    local store = context and context.store or require('weread.lib.annotation_store'):new(host.settings)
+    local store = context and context.store
     local owner = {popup = popup, document = document, account = account, context = context,
         session = host._reader_session_gen, epoch = host.discovery_epoch or 0, selected = selected,
         auth_epoch = type(host.settings.get)=='function' and host.settings:get('auth_epoch',0) or nil,
@@ -61,7 +68,8 @@ function M.open(host, info, shown, item, popup)
     local function current_view()
         return host._thought_reply_owner == owner and not owner.closed and host.ui and host.ui.document == document
             and host._reader_session_gen == owner.session and (host.discovery_epoch or 0) == owner.epoch
-            and host.library_db and host.library_db:accountKey() == account and host._annotation_context == context
+            and account_key() == account and host._annotation_context == context
+            and (not favorite or favorite.current())
             and UI:isWidgetShown(popup) and popup.items == shown and unchanged()
             and (owner.auth_epoch==nil or host.settings:get('auth_epoch',0)==owner.auth_epoch)
             and (type(host.settings.get_auth_scope)~='function'
@@ -84,6 +92,10 @@ function M.open(host, info, shown, item, popup)
         if type(value) ~= 'table' or type(value.review_id) ~= 'string' then
             M.cancel(host); host:showInfo(_('Could not match this thought. Refresh the chapter and try again.')); return
         end
+        if favorite then
+            favorite.confirm(value, item, popup, current_view)
+            return
+        end
         local parent = {selected = selected, detail = popup}
         owner.parent = parent
         local opened = require('weread.ui.native_review_replies').open(host, parent,
@@ -94,16 +106,23 @@ function M.open(host, info, shown, item, popup)
     UI:scheduleIn(.01, function()
         if not current() then if host._thought_reply_owner == owner then M.cancel(host) end return end
         local ok, worker = pcall(function()
-            return require('weread.lib.memory_worker'):new{scheduler = UI, codec = host.client, max_bytes = 65536}
+            return require('weread.lib.memory_worker'):new{scheduler = UI, codec = host.client, max_bytes = favorite and 512 * 1024 or 65536}
         end)
         if not ok or not worker then complete(nil); return end
         owner.worker = worker
         local started_ok, started = pcall(worker.start, worker, function()
             local valid, value = pcall(function()
-                local source = store:get(info.book_id, 'source', info.chapter_uid)
-                return Target.resolve(source, info.book_id, info.chapter_uid, info.range, shown, index)
+                if favorite and favorite.download_dir then
+                    return require('weread.lib.thought_db').favoriteTarget(favorite.download_dir,
+                        info.book_id, info.chapter_uid, info.range, shown, index)
+                end
+                local cache = store or require('weread.lib.annotation_store'):new(host.settings)
+                local source = cache:get(info.book_id, 'source', info.chapter_uid)
+                local result = Target.resolve(source, info.book_id, info.chapter_uid, info.range, shown, index, favorite)
+                if favorite then return result end
+                return {review_id = result}
             end)
-            return valid and {review_id = value} or {error = 'unavailable'}
+            return valid and value or {error = 'unavailable'}
         end, complete)
         if not started_ok or not started then complete(nil) end
     end)

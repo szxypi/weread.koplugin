@@ -347,6 +347,9 @@ function M:_showThoughtPopup(pages, link, session_gen, tap_started)
                     UIManager:setDirty(self.dialog, "ui")
                 end
             end,
+            on_favorite = info and self._current_weread_book_id == info.book_id and
+                require('weread.ui.favorite_thought_capture').bind(self, info, pages,
+                    self._thought_db_book_id == info.book_id and self._thought_db_dir or nil),
             on_replies = info and require('weread.lib.native_book_reviews').book_id(info.book_id) and function(item, view)
                 require('weread.ui.thought_replies').open(self, info, pages, item, view)
             end or nil,

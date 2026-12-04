@@ -127,7 +127,8 @@ function M:_onXPointerOverlayTap(ges)
         items = context.store:get(context.book_id, "thought",
             record.chapter_uid .. ":" .. record.range)
     end
-    if type(items) ~= "table" or #items == 0 then
+    local has_thoughts = type(items) == "table" and #items > 0
+    if not has_thoughts then
         items = {
             {
                 abstract = record.text,
@@ -142,6 +143,8 @@ function M:_onXPointerOverlayTap(ges)
         book_title = self.ui and self.ui.doc_props and self.ui.doc_props.title}
     local popup
     popup = require("weread.ui.thought_popup").show(ThoughtPopupConfig.build(self, items, {
+        on_favorite = has_thoughts and (not record.book_id or tostring(record.book_id) == info.book_id)
+            and require('weread.ui.favorite_thought_capture').bind(self, info, items) or nil,
         on_replies = require('weread.lib.native_book_reviews').book_id(info.book_id) and function(item, view)
             require('weread.ui.thought_replies').open(self, info, items, item, view)
         end or nil,

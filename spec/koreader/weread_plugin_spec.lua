@@ -122,6 +122,20 @@ describe("WeRead plugin integration", function()
             assert.equals(reader, UIManager:getTopmostVisibleWidget())
             assert.equals(2, reader:getCurrentPage())
 
+            local favorites = require("weread.lib.favorite_thoughts")
+            local favorite_account = assert(favorites.account(instance))
+            local favorite = assert(favorites.add(instance, favorite_account, {
+                book_id = "900001", review_id = "integration-review", content = "离线收藏正文",
+                book_title = "示例书", author = "示例读者",
+            }))
+            local found = assert(favorites.list(instance, favorite_account, {query = "示例读者 正文"}))
+            assert.equals(1, #found.rows)
+            assert.equals(favorite.token, found.rows[1].token)
+            assert.equals("离线收藏正文", favorites.get(instance, found.rows[1]).content)
+            assert.is_true(favorites.remove(instance, favorite))
+            assert.is_nil(favorites.get(instance, favorite))
+            assert.equals(2, reader:getCurrentPage())
+
             assert.is_nil(instance.settings.mock_endpoint)
             assert.is_nil(instance.native_renewal)
             assert.is_false(instance.read_report:status().running)

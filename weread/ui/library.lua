@@ -285,6 +285,7 @@ function M:checkpointShelfBrowse()
 end
 
 function M:closeWeReadUI(keep_book_search)
+    if self._favorite_thoughts then require('weread.ui.favorite_thoughts').cancel(self) end
     if self._device_epub_picker then require('weread.ui.device_epub').cancel(self) end
     if self.closeCacheManagement then self:closeCacheManagement() end
     if self.cancelBookCacheStatus then self:cancelBookCacheStatus() end

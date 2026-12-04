@@ -74,6 +74,14 @@ function ThoughtDB.open(book_dir)
                 PRIMARY KEY (chapter_uid, range, item_index)
             ) WITHOUT ROWID
         ]])
+        db:exec([[
+            CREATE TABLE IF NOT EXISTS public_thought_targets (
+                chapter_uid INTEGER NOT NULL, range TEXT NOT NULL, item_index INTEGER NOT NULL,
+                book_id TEXT NOT NULL, review_id TEXT NOT NULL, source_range TEXT,
+                quote TEXT, chapter_title TEXT,
+                PRIMARY KEY (chapter_uid, range, item_index)
+            ) WITHOUT ROWID
+        ]])
     end)
     if not schema_ok then
         logger.warn("thought_db schema init failed:", db_path, schema_err)
@@ -124,7 +132,29 @@ function ThoughtDB.getReviewItems(db, chapter_uid, range_str)
     return items
 end
 
-local function insert_reviews(db, chapter_uid, reviews)
+-- Read in a worker only after the user requests an action. Reopen read-only
+-- so neither a stale popup nor a missing download creates local data.
+function ThoughtDB.favoriteTarget(dir, book_id, chapter_uid, range, shown, index)
+    local sqlite = getSQ3()
+    if not sqlite then return end
+    local opened, db = pcall(sqlite.open, dir .. '/thoughts.db', 'ro')
+    if not opened then return end
+    local stmt
+    local ok, result = pcall(function()
+        db:exec('BEGIN')
+        local current = ThoughtDB.getReviewItems(db, chapter_uid, range)
+        if not require('weread.lib.thought_reply_target').same_items(current, shown) then return end
+        stmt = db:prepare([[SELECT review_id, source_range, quote, chapter_title
+            FROM public_thought_targets WHERE book_id=? AND chapter_uid=? AND range=? AND item_index=?]])
+        local row = stmt:bind(book_id, chapter_uid, range, index):step()
+        return row and {review_id=row[1], range=row[2], abstract=row[3], chapter_title=row[4]}
+    end)
+    if stmt then stmt:close() end
+    db:close()
+    if ok then return result end
+end
+
+local function insert_reviews(db, chapter_uid, reviews, book_id)
     local Annotations = require("weread.lib.annotations")
     local insert_stmt = db:prepare([[
         INSERT INTO review_items
@@ -132,13 +162,21 @@ local function insert_reviews(db, chapter_uid, reviews)
         VALUES (?, ?, ?, ?, ?, ?, ?)
     ]])
 
-    local by_range = {}
+    local target_stmt = db:prepare([[
+        INSERT INTO public_thought_targets
+            (chapter_uid, range, item_index, book_id, review_id, source_range, quote, chapter_title)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ]])
+    local Targets = require("weread.lib.thought_reply_target")
+    local by_range, duplicate_ranges = {}, {}
     local range_order = {}
     for _, review in ipairs(reviews) do
         local range_str = type(review) == "table" and review.range or nil
         if type(range_str) == "string" and range_str ~= "" then
             if not by_range[range_str] then
                 range_order[#range_order + 1] = range_str
+            else
+                duplicate_ranges[range_str] = true
             end
             by_range[range_str] = review
         end
@@ -147,7 +185,19 @@ local function insert_reviews(db, chapter_uid, reviews)
     local inserted = 0
     for _, range_str in ipairs(range_order) do
         local items = Annotations.buildThoughtPopupItems(by_range[range_str])
+        local counts, pages = {}, by_range[range_str].pageReviews or {}
+        for _, page in ipairs(pages) do
+            if type(page.reviewId) == 'string' then counts[page.reviewId] = (counts[page.reviewId] or 0) + 1 end
+        end
         for item_index, item in ipairs(items) do
+            local page = pages[item_index]
+            if not duplicate_ranges[range_str] and counts[page.reviewId] == 1 then
+                local target = Targets.favorite(page, book_id, chapter_uid)
+                if target then
+                    target_stmt:reset():bind(chapter_uid, range_str, item_index, book_id, target.review_id,
+                        target.range, target.abstract, target.chapter_title):step()
+                end
+            end
             insert_stmt:reset():bind(
                 chapter_uid, range_str, item_index,
                 item.abstract, item.author, item.content, item.likes_count
@@ -155,12 +205,13 @@ local function insert_reviews(db, chapter_uid, reviews)
             inserted = inserted + 1
         end
     end
+    target_stmt:close()
     insert_stmt:close()
     return inserted
 end
 
 --- Replace all thought rows for one chapter in a single transaction.
-function ThoughtDB.putReviews(db, chapter_uid, reviews)
+function ThoughtDB.putReviews(db, chapter_uid, reviews, book_id)
     if not db or type(reviews) ~= "table" then return false end
 
     local transaction_open = false
@@ -174,7 +225,10 @@ function ThoughtDB.putReviews(db, chapter_uid, reviews)
         delete_stmt:reset():bind(chapter_uid):step()
         delete_stmt:close()
 
-        insert_reviews(db, chapter_uid, reviews)
+        local targets = db:prepare("DELETE FROM public_thought_targets WHERE chapter_uid=?")
+        targets:bind(chapter_uid):step()
+        targets:close()
+        insert_reviews(db, chapter_uid, reviews, book_id)
 
         db:exec("COMMIT")
         transaction_open = false

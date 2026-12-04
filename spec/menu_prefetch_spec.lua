@@ -136,6 +136,9 @@ expect(registered.weread_show == nil,
 local later_action = registered.weread_read_later
 expect(later_action and later_action.event == "ShowWeReadReadLater" and later_action.general == true,
     "the Read later gesture is available in the reader and file manager")
+local favorite_action = registered.weread_favorite_thoughts
+expect(favorite_action and favorite_action.event == "ShowWeReadFavoriteThoughts" and favorite_action.general == true,
+    "favorite thoughts can be assigned to a gesture in the reader and file manager")
 local screenshot_action = registered.weread_delayed_screenshot
 expect(screenshot_action and screenshot_action.event == 'ShowWeReadDelayedScreenshot'
         and screenshot_action.general == true,

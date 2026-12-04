@@ -52,6 +52,7 @@ local ThoughtPopupWidget = InputContainer:extend{
     tap_to_page = false,
     close_callback = nil,
     on_replies = nil,
+    on_favorite = nil,
     dialog = nil,
 
     _pages = nil,
@@ -134,6 +135,7 @@ function ThoughtPopupWidget:_reopen(opts)
     if opts.dialog then self.dialog = opts.dialog end
     self.close_callback = opts.close_callback
     self.on_replies = opts.on_replies
+    self.on_favorite = opts.on_favorite
     self.height_ratio = math.max(0.1, math.min(0.9, self.height_ratio or 0.70))
     self.height = math.floor(Screen:getHeight() * self.height_ratio)
 

@@ -78,6 +78,10 @@ end
 BookExcerptCard.save = function(opts, directory)
     local image, dimensions = BookExcerptCard.renderBB(opts)
     if not image then return nil, dimensions end
+    if opts.require_full_text and dimensions.truncated then
+        image:free()
+        return nil, 'incomplete'
+    end
     local ok, path, reason = pcall(require('weread.lib.excerpt_card.png').write, image, directory,
         type(opts)=='table' and opts.book_title or nil)
     image:free()

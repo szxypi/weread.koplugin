@@ -41,6 +41,12 @@ function M:onShowWeReadBookshelf()
     return true
 end
 
+function M:onShowWeReadFavoriteThoughts()
+    cancel_pending_note(self)
+    require('weread.ui.favorite_thoughts').show(self)
+    return true
+end
+
 function M:onShowWeReadReadLater()
     cancel_pending_note(self)
     require('weread.ui.read_later').show(self)

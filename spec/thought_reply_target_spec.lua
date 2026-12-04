@@ -41,4 +41,14 @@ for _, field in ipairs({'book', 'chapter', 'range', 'duplicate', 'missing', 'aut
     elseif field == 'index' then index = 3 end
     expect(not pcall(Target.resolve, raw, '42', '7', range, shown, index), 'accepted invalid ' .. field)
 end
+local raw, shown = fixture()
+local selection = Target.resolve(raw,'42','7','10-20',shown,2,true)
+expect(selection.review_id == 'r2' and selection.range == '8-22' and not selection.abstract,
+    'selected thought used another author’s quote')
+local page = raw.reviews[1].pageReviews[2]
+page.isPrivate = true
+expect(not pcall(Target.resolve,raw,'42','7','10-20',shown,2,true),'private wrapper accepted')
+page.isPrivate = false
+raw.reviews[1].pageReviews[1].reviewId = 'r2'
+expect(not pcall(Target.resolve,raw,'42','7','10-20',shown,2,true),'duplicate public identity accepted')
 print('thought_reply_target_spec: ' .. checks .. ' checks')

@@ -89,6 +89,11 @@ function M.network_disconnected(host)
     if incoming then notify(incoming.owner) end
 end
 local function owner_key(host) return host.library_db and host.library_db:accountKey() end
+-- A saved public thought may have been deleted and re-added while the
+-- chapter was being verified. Only consult its SQLite row at handoff.
+local function favorite_current(host,owner)
+    return not owner.saved_favorite or owner.saved_favorite(host)
+end
 local function scope_current(host,owner)
     if owner.local_search and not owner.scope then
         return not host.settings:get_auth_scope() and host.settings:get('auth_epoch',0)==owner.auth_epoch
@@ -157,7 +162,7 @@ local function open_bound(host,owner,job,result,current,from_checkpoint)
     end
     local document,session=host.ui and host.ui.document,host._reader_session_gen or 0
     local same_reader=document and document.file==result.file
-    local function verified() return same_file(result) and retained_current(host) end
+    local function verified() return same_file(result) and retained_current(host) and favorite_current(host,owner) end
     if not verified() or same_reader and not Open.active_file_stamp(host,result.file) then
         M.cancel(host,owner);host:showInfo(_(cache_changed));return
     end
@@ -184,7 +189,8 @@ local function open_bound(host,owner,job,result,current,from_checkpoint)
                     and (not old_sync or old_sync.navigation_generation==departure_navigation
                         and (departure_generation==nil or old_sync.generation==departure_generation+(document and 1 or 0))
                         and old_sync.account_generation==departure_account)) then return false end
-        if not Open.active_file_stamp(next_host,result.file,result.file_stamp) or not retained_current(next_host) then
+        if not Open.active_file_stamp(next_host,result.file,result.file_stamp) or not retained_current(next_host)
+            or not favorite_current(next_host,owner) then
             next_host:showInfo(_(cache_changed));return false
         end
         local sync=next_host.progress_sync
@@ -281,7 +287,9 @@ local function open_bound(host,owner,job,result,current,from_checkpoint)
 end
 local function open_direct_target(host,owner,job,result,current,local_source_sha,local_only)
     local Cache=require('weread.lib.native_direct_cache')
-    local function verified() return Cache.open_current(host.settings,owner.scope.vid,result.entry,result.file) end
+    local function verified()
+        return Cache.open_current(host.settings,owner.scope.vid,result.entry,result.file) and favorite_current(host,owner)
+    end
     if not current() or type(result.entry)~='table' or result.entry.book_id~=owner.id
         or result.entry.chapter_uid~=tostring(job.row.chapterUid)
         or type(result.file)~='table' or result.file.path~=result.path or not verified() then return false end
@@ -299,13 +307,15 @@ local function open_direct_target(host,owner,job,result,current,local_source_sha
         if age<0 or age>180 or (host._reader_session_gen or 0)~=session+(document and 1 or 0)
             or owner_key(host)~=account or not scope_current(host,owner) or not next_host or next_host==host
             or not doc or doc~=reader.document or doc==document or doc.file~=destination
-            or owner_key(next_host)~=account or not scope_current(next_host,owner) then return false end
+            or owner_key(next_host)~=account or not scope_current(next_host,owner)
+            or not favorite_current(next_host,owner) then return false end
         local id=Identity.read_document(doc,owner.id)
         if id.book_id~=owner.id or id.file_id~=target.file_id or id.book_version~=target.book_version then return false end
         local location=reader_location(next_host);local next_session=next_host._reader_session_gen or 0
         if not location then return false end
         M.cancel_incoming(next_host)
-        local incoming={id=owner.id,account=account,scope=owner.scope,value={},thoughts=owner.thoughts}
+        local incoming={id=owner.id,account=account,scope=owner.scope,value={},thoughts=owner.thoughts,
+            saved_favorite=owner.saved_favorite}
         local pending={owner=incoming,departure=departure}
         local function still_current()
             local actual=next_host.ui and next_host.ui.document
@@ -523,7 +533,7 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
         return locate_in_archive(function(read) return Target.bind_file(path,owner.id,frozen,job.request_id,read) end)
     end
     local function find_checkpoints()
-        if owner.local_search or local_direct or not owner.scope or not host.library_db
+        if owner.saved_favorite or owner.local_search or local_direct or not owner.scope or not host.library_db
             or not host.library_db.getProfileState
             or frozen.type==0 and not local_source_sha and not BookmarkTarget.can_locate(frozen,true) then return end
         return require('weread.ui.checkpoint_reading').find(host,owner.id,tostring(frozen.chapterUid),owner.scope,
@@ -659,6 +669,9 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
     handle=function(result)
         if type(result)~='table' or result.request_id~=job.request_id then fail();return end
         if result.error=='my_mark_target/ambiguous_retained_source' then
+            if owner.saved_favorite then
+                return fail('More than one saved chapter copy matches this result. Open the intended copy first.')
+            end
             return choose_retained(result.retained_choices)
         end
         if usable(result) then
@@ -683,7 +696,7 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
             local result=locate_in_archive(function(read) return Target.resolve(book,path,frozen,job.request_id,read) end)
             if type(result)=='table' then
                 if usable(result) then
-                    if not result.retained and owner.scope and host.library_db and host.library_db.getProfileState then
+                    if not owner.saved_favorite and not result.retained and owner.scope and host.library_db and host.library_db.getProfileState then
                         result.repair=require('weread.ui.checkpoint_reading').illustration_repair_candidate(
                             host,book,tostring(frozen.chapterUid),result.file)
                     end
@@ -723,6 +736,7 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
                 or type(host.ui.rolling.onGotoXPointer)~='function' then fail();return end
             local checked,exists=pcall(document.isXPointerInDocument,document,xpointer)
             if not checked or not exists then fail();return end
+            if not favorite_current(host,owner) then fail(cache_changed);return end
             local location=job.location
             local incoming=release_incoming(host,owner)
             owner.navigation=nil;close_busy(host,job);host:closeWeReadUI()

@@ -24,6 +24,9 @@ def main():
     group = parser.add_mutually_exclusive_group()
     group.add_argument('--device-read-later-only', action='store_true', help='verify standalone EPUB reading-list shortcuts after restarting')
     group.add_argument('--read-later-only', action='store_true', help='run offline reading-list cases with a saved WeRead EPUB')
+    group.add_argument('--favorite-thoughts-only', action='store_true', help='verify offline favorite thoughts across restarts')
+    group.add_argument('--favorite-entry-only', action='store_true', help='open favorite thoughts from a standalone EPUB and switch offline accounts')
+    group.add_argument('--favorite-source-only', action='store_true', help='locate saved thought quotes in offline EPUB and E-Ink copies')
     group.add_argument('--marks-only', action='store_true', help='verify native marks across two offline restarts')
     group.add_argument('--history-only', action='store_true', help='run the multi-book restart cases')
     args = parser.parse_args()
@@ -59,6 +62,29 @@ def main():
                         print(output.decode(errors='replace')[-3000:])
                     raise AssertionError(f'{width}×{height} {stage}: native EPUB verification failed')
                 print(f'{width}×{height} {results[0].decode()}', flush=True)
+
+            if args.favorite_thoughts_only:
+                for stage in ('favorite-browser-seed', 'favorite-browser-browse', 'favorite-browser-removed',
+                              'favorite-browser-card', 'favorite-browser-card-reopen'):
+                    run(stage, epub, env)
+                assert digest(epub) == original_digest and not (profile / 'unexpected-request').exists()
+                continue
+
+            if args.favorite_entry_only:
+                source = make_indexed_book(library)
+                run('fav-entry-seed', source, env)
+                assert (source.parent / 'thoughts.db').is_file()
+                shutil.rmtree(source.parent)
+                for stage in ('fav-entry-reader', 'fav-entry-switch'):
+                    run(stage, epub, env)
+                assert digest(epub) == original_digest and not (profile / 'unexpected-request').exists()
+                continue
+
+            if args.favorite_source_only:
+                for stage in ('seed', 'web-html', 'web-txt', 'eink-html', 'eink-txt'):
+                    run('favorite-source-' + stage, epub, env)
+                assert not (profile / 'unexpected-request').exists()
+                continue
 
             if args.device_read_later_only:
                 for stage in ('later-device-save', 'later-device-history', 'later-device-resume'):

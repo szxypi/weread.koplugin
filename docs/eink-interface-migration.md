@@ -32,6 +32,10 @@
 离线时长补传或批注写入。
 此版本是第一阶段开发版，并非微信读书墨水屏 App 的完整功能复刻。
 
+## 公开想法收藏
+
+参照 MiuRead 的公开想法收藏流程，章节气泡可保存所选读者的留言。收藏使用本插件的账号书库，并接入 KOReader 原生笔记本和首页快捷入口，便于清理章节缓存后离线阅读。 [MiuRead 原功能](https://github.com/miumiupy98-art/miuread-koreader/blob/c1893562aa25a870b8dd076d7be062a3348f823e/miuread.koplugin/miuread/thought_favorites.lua) · [收藏操作](notebook-catalog.md#收藏其他读者的公开想法)
+
 ## 文件组织
 
 - `weread/ui/discovery.lua`：首页、书城及导航协调。

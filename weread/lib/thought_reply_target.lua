@@ -12,9 +12,43 @@ local function decimal(value)
     end
     return type(value) == 'string' and #value <= 20 and value:match('^[1-9]%d*$') and value or nil
 end
-function M.resolve(source, book_id, chapter_uid, range, shown, index)
+local function public(flag)
+    return flag == nil or flag == false or flag == 0
+end
+
+-- These are the selected author's own fields. Another review on the same
+-- underline can quote a different span or have no source quote at all.
+function M.favorite(page, book_id, chapter_uid)
+    local review = type(page) == 'table' and page.review
+    if type(review) ~= 'table' or not Book.list_book_id(book_id) or not Replies.review_id(page.reviewId)
+        or page.reviewId ~= review.reviewId or tostring(review.bookId) ~= book_id
+        or not decimal(chapter_uid) or decimal(review.chapterUid) ~= decimal(chapter_uid)
+        or review.type ~= 1 or not public(page.isPrivate) or not public(review.isPrivate)
+        or type(review.content) ~= 'string' or review.content == '' then return end
+    local range = review.range
+    if not (type(range) == 'string' and pcall(require('weread.lib.native_annotation_data').range, range)) then
+        range = nil
+    end
+    local quote = review.abstract or review.contextAbstract
+    return {review_id = page.reviewId, range = range,
+        abstract = type(quote) == 'string' and quote or nil,
+        chapter_title = type(review.chapterName) == 'string' and review.chapterName or nil}
+end
+
+function M.same_items(current, shown)
+    if type(current) ~= 'table' or #current ~= #shown then return false end
+    for i, item in ipairs(current) do
+        local displayed = shown[i]
+        if type(displayed) ~= 'table' or item.abstract ~= displayed.abstract or item.author ~= displayed.author
+            or item.content ~= displayed.content or item.likes_count ~= displayed.likes_count then return false end
+    end
+    return true
+end
+
+function M.resolve(source, book_id, chapter_uid, range, shown, index, favorite)
     chapter_uid = decimal(chapter_uid)
-    if not Book.book_id(book_id) or not chapter_uid or type(range) ~= 'string'
+    local valid_book = favorite and Book.list_book_id or Book.book_id
+    if not valid_book(book_id) or not chapter_uid or type(range) ~= 'string'
         or not range:match('^%d+%-%d+$') or #range > 21 or type(shown) ~= 'table'
         or #shown < 1 or #shown > 30 or type(index) ~= 'number' or index % 1 ~= 0
         or index < 1 or index > #shown then fail('query') end
@@ -29,13 +63,16 @@ function M.resolve(source, book_id, chapter_uid, range, shown, index)
     end
     if not matched or type(matched.pageReviews) ~= 'table' or #matched.pageReviews ~= #shown then fail('missing') end
     local rebuilt = Annotations.buildThoughtPopupItems(matched)
-    if #rebuilt ~= #shown then fail('changed') end
-    for i, item in ipairs(rebuilt) do
-        local displayed = shown[i]
-        if type(displayed) ~= 'table' or item.abstract ~= displayed.abstract or item.author ~= displayed.author
-            or item.content ~= displayed.content or item.likes_count ~= displayed.likes_count then fail('changed') end
-    end
+    if not M.same_items(rebuilt, shown) then fail('changed') end
     local page = matched.pageReviews[index]
+    if favorite then
+        local selected = M.favorite(page, book_id, chapter_uid)
+        if not selected then fail('identity') end
+        for i, other in ipairs(matched.pageReviews) do
+            if i ~= index and other.reviewId == selected.review_id then fail('duplicate_review') end
+        end
+        return selected
+    end
     local review = type(page) == 'table' and page.review
     if type(review) ~= 'table' or not Replies.review_id(page.reviewId) or page.reviewId ~= review.reviewId
         or tostring(review.bookId) ~= book_id or decimal(review.chapterUid) ~= chapter_uid

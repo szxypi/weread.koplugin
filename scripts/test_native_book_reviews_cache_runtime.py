@@ -15,14 +15,18 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--koreader',type=Path,required=True)
     parser.add_argument('--run-dir',type=Path)
+    parser.add_argument('--candidate',type=Path,help='test this downloaded plugin archive')
     parser.add_argument('--width',type=int,default=600)
     parser.add_argument('--height',type=int,default=800)
     parser.add_argument('--dpi',type=int,default=167)
     parser.add_argument('--thought',action='store_true')
+    parser.add_argument('--favorite-thoughts',action='store_true',help='exercise local reader thought favorites')
     parser.add_argument('--library',action='store_true',help='exercise the packaged saved-review menu')
     parser.add_argument('--image-batch',action='store_true',help='save review images in one process and reopen them offline')
     parser.add_argument('--public-stdin',action='store_true')
     args=parser.parse_args()
+    if args.favorite_thoughts and (args.thought or args.image_batch or args.library or args.public_stdin):
+        parser.error('--favorite-thoughts uses its own offline fixture')
     if (args.library or args.image_batch) and (args.thought or args.public_stdin or args.library and args.image_batch):
         parser.error('--library and --image-batch each use a separate synthetic fixture')
     raw=sys.stdin.buffer.read(16385) if args.public_stdin else b''
@@ -37,8 +41,10 @@ def main():
     repo=Path(__file__).resolve().parent.parent;runtime=args.koreader.resolve()
     profile=root/'profile';plugins=profile/'plugins';plugins.mkdir(parents=True)
     xdg=root/'xdg';xdg.mkdir(mode=0o700)
-    candidate=root/'candidate.zip'
-    subprocess.run(['bash',str(repo/'scripts/package_release.sh'),str(candidate)],check=True,capture_output=True)
+    candidate = args.candidate
+    if candidate is None:
+        candidate = root / 'candidate.zip'
+        subprocess.run(['bash',str(repo/'scripts/package_release.sh'),str(candidate)],check=True,capture_output=True)
     with zipfile.ZipFile(candidate) as archive:
         for entry in archive.infolist():
             if entry.is_dir():continue
@@ -49,6 +55,16 @@ def main():
     env=dict(os.environ,KO_HOME=str(profile),XDG_RUNTIME_DIR=str(xdg),EMULATE_READER='1',EMULATE_BW_SCREEN='1',
         EMULATE_BB_TYPE='BB8',EMULATE_READER_W=str(args.width),EMULATE_READER_H=str(args.height),
         EMULATE_READER_DPI=str(args.dpi))
+    if args.favorite_thoughts:
+        probe=repo/'spec/koreader/favorite_thought_capture_probe.lua'
+        for mode in ('download','cache'):
+            result=subprocess.run([str(runtime/'luajit'),str(probe),mode],cwd=runtime,env=env,
+                                  stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=90)
+            log=root/(mode+'.log')
+            log.write_bytes(result.stdout)
+            assert result.returncode==0 and f'WEREAD_FAVORITE_CAPTURE={mode}\n'.encode() in result.stdout, log
+        print('PASS: packaged offline favorites from download and cached overlay, long text, private and stale guards')
+        return
     if args.image_batch:
         probe=repo/'spec/koreader/review_image_batch_probe.lua'
         for mode in ('save','reopen'):

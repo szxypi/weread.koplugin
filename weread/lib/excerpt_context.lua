@@ -40,4 +40,16 @@ function M.make(host,id,text,props)
     end
     return {text=quote,book_title=title~='' and title or _('Untitled book'),book_author=authors}
 end
+-- Keep the reader's byline with the thought on every template, including templates
+-- which omit the book author. A saved public thought has its own source metadata.
+function M.favorite(row)
+    local content=safe(row.content,4096)
+    local name=safe(row.author,1024)
+    if content=='' then return end
+    local byline=require('ffi/util').template(_('Public thought by %1'),name~='' and name or _('Anonymous'))
+    local text=byline..'\n'..content
+    if #text>4096 then return end
+    local title=safe(row.book_title,1024)
+    return {text=text,book_title=title~='' and title or _('Untitled book'),local_thought=true}
+end
 return M

@@ -113,6 +113,15 @@ local later_layout=Layout.normalize({shortcuts={'read_later'}})
 host:homeShortcuts(later_layout)[1].callback()
 expect(later_opens==2 and #Layout.normalize(nil).shortcuts==4,
     'Read later should work from quick settings and configurable shortcuts')
+local favorite_opens=0
+host.onShowWeReadFavoriteThoughts=function(selected)
+    assert(selected==host and not host._home_controls_menu)
+    favorite_opens=favorite_opens+1
+end
+host:showHomeQuickSettings()
+find(host._home_controls_menu.items,'Favorite thoughts').callback()
+host:homeShortcuts(Layout.normalize({shortcuts={'favorite_thoughts'}}))[1].callback()
+expect(favorite_opens==2,'favorite thoughts open from quick settings and the configured home button')
 local queue_opens=0
 package.loaded['weread.ui.download_library']={show_unfinished=function(selected)
     assert(selected==host and not host._home_controls_menu)

@@ -430,6 +430,9 @@ render=function(host,owner,position)
             {text=_('Export all saved notebook notes'),callback=function()
                 require('weread.ui.cloud_notes_export').show_notebooks(host,owner,current)
             end},
+            {text=_('Favorite thoughts'),callback=function()
+                if current(host,owner) then host:onShowWeReadFavoriteThoughts() end
+            end},
             {text=_('Local thought drafts'),callback=function()
                 if current(host,owner) then stop(host,owner);require('weread.ui.thought_editor').drafts(host,owner,current,render) end
             end},

@@ -90,6 +90,7 @@ function M.show(opts)
         dialog = opts.dialog,
         close_callback = opts.close_callback,
         on_replies = opts.on_replies,
+        on_favorite = opts.on_favorite,
     }
     _pool[position] = popup
     UIManager:show(popup)

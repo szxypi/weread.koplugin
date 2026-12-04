@@ -17,6 +17,7 @@ function M.hint(popup)
     if not Device:isTouchDevice() and Device:hasDPad() then
         return _("Press Menu for thought actions.")
     end
+    if popup.on_favorite then return _("Hold a thought for more actions.") end
     if popup.on_replies then return _("Hold a thought to view replies.") end
 end
 
@@ -51,7 +52,7 @@ function M.hold(popup, _, ges)
     return true
 end
 
-local function show(popup, child)
+function M.show(popup, child)
     local on_close = child.onCloseWidget
     child.onCloseWidget = function(self)
         if popup._thought_action_dialog == self then popup._thought_action_dialog = nil end
@@ -102,8 +103,13 @@ function M.showMenu(popup, item)
             if popup.on_replies then popup.on_replies(item, popup) end
         end) }}
     end
+    if popup.on_favorite then
+        buttons[#buttons + 1] = {{ text = _("Favorite this thought…"), callback = action(function()
+            if popup.on_favorite then popup.on_favorite(item, popup) end
+        end) }}
+    end
     dialog = ButtonDialog:new{ buttons = buttons }
-    show(popup, dialog)
+    M.show(popup, dialog)
 end
 
 function M.openVisible(popup)
@@ -137,7 +143,7 @@ function M.openVisible(popup)
         }
     end
     menu = require("ui/widget/menu"):new{ title = _("Thoughts"), item_table = entries, is_borderless = true }
-    show(popup, menu)
+    M.show(popup, menu)
     return true
 end
 

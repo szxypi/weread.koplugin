@@ -15,4 +15,13 @@ value=assert(Context.make(host,'42','text',{title='Reader title',author='Reader 
 assert(value.book_title=='Reader title' and value.book_author=='Reader author','foreign cache supplied metadata')
 assert(not Context.make(host,'42','\255') and not Context.make(host,'42',string.rep('x',4097)))
 assert(not Context.make(host,'42','\0') and not Context.make(host,'','text'))
+package.loaded['ffi/util']={template=function(format,name) return (format:gsub('%%1',function() return name end)) end}
+local row={content='A reader’s short reflection', abstract='Different source quote', author='Reader A', book_title='Book B'}
+local thought=assert(Context.favorite(row))
+assert(thought.local_thought and thought.text=='Public thought by Reader A\nA reader’s short reflection'
+    and thought.book_author==nil and thought.book_title=='Book B')
+row.author=nil
+assert(Context.favorite(row).text:find('Public thought by Anonymous',1,true))
+row.content=string.rep('x',4090)
+assert(not Context.favorite(row),'the byline is part of the byte budget')
 print('PASS: excerpt context selection and book identity')

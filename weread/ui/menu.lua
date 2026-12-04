@@ -61,6 +61,10 @@ function M:onDispatcherRegisterActions()
         title = _("WeRead · Local bookshelf"),
         general = true,
     })
+    Dispatcher:registerAction("weread_favorite_thoughts", {
+        category = "none", event = "ShowWeReadFavoriteThoughts",
+        title = _("WeRead · Favorite thoughts"), general = true,
+    })
     Dispatcher:registerAction("weread_read_later", {
         category = "none", event = "ShowWeReadReadLater",
         title = _("WeRead · Read later"), general = true,
@@ -155,6 +159,10 @@ function M:getMainMenuItems()
             callback = self:safeCallback(_("Imported books"), function()
                 self:showImportedBooks()
             end),
+        },
+        {
+            text = _("Favorite thoughts"),
+            callback = self:safeCallback(_("Favorite thoughts"), function() self:onShowWeReadFavoriteThoughts() end),
         },
         {
             text = _("My notebooks"),
