@@ -2,7 +2,7 @@
 local M = { HEIGHTS = { status = 28, summary = 54, shortcuts = 54, recent_label = 28, device_resume = 54 } }
 M.SECTIONS = { "status", "summary", "shortcuts", "recent" }
 M.SHORTCUTS = { "shelf", "store", "search", "profile", "notebooks", "downloads", "article", "settings", "refresh",
-    "offline_changes", "saved_note_search", "unfinished_downloads" }
+    "offline_changes", "saved_note_search", "unfinished_downloads", "read_later" }
 local defaults = { "shelf", "store", "search", "settings" }
 
 local function ordered(values, allowed, fallback, append, maximum)

@@ -103,7 +103,8 @@ function M:showDiscoveryPage(tab, books, options)
     if tab=='store' then for _,book in ipairs(books) do
         if type(book.reason)=='string' and book.reason~='' then show_reason=true;break end
     end end
-    local cover_mode = not home or home.view_mode ~= "list"
+    local read_later = tab == 'read_later'
+    local cover_mode = not read_later and (not home or home.view_mode ~= "list")
     if downloads then cover_mode = self.settings:get('shelf').view_mode == 'cover' end
     local extra_height=downloads and options.actions and #options.actions>0 and 162 or 108
     local layout = LibraryView.getLayout(cover_mode, #books, "books", extra_height, {
@@ -120,11 +121,11 @@ function M:showDiscoveryPage(tab, books, options)
     options.page=page
     local cover_paths, visible = {}, {}
     local cache = cover_mode and self:getShelfCoverCache()
-    local saved, downloaded = not downloads and ReadAccess.book_lookup(self.settings) or nil, {}
+    local saved, downloaded = not downloads and not read_later and ReadAccess.book_lookup(self.settings) or nil, {}
     for index = (page - 1) * layout.page_size + 1, math.min(#books, page * layout.page_size) do
         local book = books[index]
         if cache then cover_paths[book] = cache:pathFor(book) end
-        if not downloads then book._cached = self:isBookDownloaded(book, saved, downloaded) end
+        if not downloads and not read_later then book._cached = self:isBookDownloaded(book, saved, downloaded) end
         visible[#visible + 1] = book
     end
     local snapshots = tab == "home" and self.prepareShelfProgress and self:prepareShelfProgress(visible,saved)

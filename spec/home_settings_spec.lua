@@ -102,6 +102,17 @@ host:showHomeQuickSettings()
 find(host._home_controls_menu.items,'Open local EPUB').callback()
 expect(epub_host==host and not host._home_controls_menu,'home menu did not dismiss before choosing an EPUB')
 package.loaded['weread.ui.device_epub']=nil
+local later_opens=0
+host.onShowWeReadReadLater=function(selected)
+    assert(selected==host and not host._home_controls_menu)
+    later_opens=later_opens+1
+end
+host:showHomeQuickSettings()
+find(host._home_controls_menu.items,'Read later').callback()
+local later_layout=Layout.normalize({shortcuts={'read_later'}})
+host:homeShortcuts(later_layout)[1].callback()
+expect(later_opens==2 and #Layout.normalize(nil).shortcuts==4,
+    'Read later should work from quick settings and configurable shortcuts')
 local queue_opens=0
 package.loaded['weread.ui.download_library']={show_unfinished=function(selected)
     assert(selected==host and not host._home_controls_menu)

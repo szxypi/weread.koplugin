@@ -401,6 +401,17 @@ function BookDetailView:rebuildLayout()
     self:onShow()
 end
 
+function BookDetailView:updateActionButton(action)
+    for _,button in ipairs(self._action_buttons) do
+        if button._detail_action==action then
+            button.callback=action.callback
+            button:setText(action.text,button.width)
+            UIManager:setDirty(self,'ui',button.dimen)
+            return
+        end
+    end
+end
+
 function BookDetailView:updateCacheStatus(status,actions)
     if self._detail_closed then return end
     self.data.status_line,self.data.actions=status,actions

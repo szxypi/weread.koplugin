@@ -8,7 +8,7 @@ local function expect(value) report.checks=report.checks+1;if not value then err
 local ok,reason=pcall(function()
     local home=assert(os.getenv('KO_HOME'));assert(home:match('^/dev/shm/weread%-thought%-[%w_]+/profile$'))
     local setting_up=mode=='live' or mode=='input_crash'
-    assert(setting_up or mode=='reopen' or mode=='input_recover')
+    assert(setting_up or mode=='reopen' or mode=='input_recover' or mode=='export_reopen')
     local source=home..'/plugins/weread.koplugin';package.path=source..'/?.lua;'..package.path
     G_defaults=require('luadefaults'):open();G_reader_settings=require('luasettings'):open(home..'/settings.reader.lua')
     G_reader_settings:saveSetting('language','zh_CN');require('gettext').changeLang('zh_CN')
@@ -104,7 +104,7 @@ local ok,reason=pcall(function()
     for _i,entry in ipairs(Loader:_discover()) do if entry.name=='weread' then Loader:_load{entry} end end
     expect(#Loader.enabled_plugins==1)
     local FM=require('apps/filemanager/filemanager');FM:showFiles(home);plugin=assert(FM.instance.weread)
-    local online=mode~='input_crash' and mode~='input_recover';plugin.isNetworkConnected=function() return online end
+    local online=mode=='live' or mode=='reopen';plugin.isNetworkConnected=function() return online end
     plugin.isNetworkLinkAvailable=plugin.isNetworkConnected
     plugin.isNetworkOnline=function()
         assert(tonumber(ffi.C.getpid())~=parent,'thought editing probed Internet reachability on the interface thread')
@@ -202,7 +202,14 @@ local ok,reason=pcall(function()
     local function confirm_offline_note(menu)
         local dialog=assert(menu._shelf_popup);assert(type(dialog.ok_callback)=='function');dialog.ok_callback()
     end
-    if mode=='input_crash' or mode=='input_recover' then
+    local exports=dofile(assert(arg[0]:match('^(.*)/'))..'/thought_draft_export_case.lua')
+    if mode=='export_reopen' then
+        local drafts=assert(journal:drafts())
+        assert(#drafts==1)
+        exports.reopen(plugin,wait,drafts[1].content)
+        expect(state().requests==0 and journal:draft(drafts[1].draft_key).token==drafts[1].token)
+        report.export_reopened=true
+    elseif mode=='input_crash' or mode=='input_recover' then
         local Recovery=require('weread.lib.thought_recovery_store')
         local backup=Recovery:new(plugin.settings.data_dir,plugin.library_db:accountKey())
         local text='合成输入强制退出 😀\n断网恢复后保留最后一行。'
@@ -246,6 +253,8 @@ local ok,reason=pcall(function()
             and saved.reference_id=='synthetic-mark')
         select_draft(owner,draft_list(owner))
         expect(owner.editor.input:getInputText()==text)
+        exports.export(plugin,owner,tap,wait,text)
+        expect(backup:read(previews[1]).content==text and #journal:drafts()==0)
         local newer=assert(journal:save_draft(saved.book_id,saved.operation,saved.reference_id,saved.base_hash,'Another editor',false))
         tap(owner,'save_thought_draft')
         expect(owner.editor.input:getInputText()==text and journal:drafts()[1].token==newer.token)
@@ -256,7 +265,11 @@ local ok,reason=pcall(function()
         local draft=assert(journal:drafts()[1])
         expect(draft.content==text and draft.reference_id==saved.reference_id and draft.base_hash==saved.base_hash)
         expect(#assert(backup:previews())==0 and state().requests==0)
-        report.recovered_after_forced_stop=true
+        select_draft(owner,draft_list(owner))
+        exports.export(plugin,owner,tap,wait,text)
+        expect(journal:draft(draft.draft_key).token==draft.token and state().requests==0)
+        exports.check_cancellation_and_revision(plugin,owner,tap,wait,journal,draft)
+        report.draft_and_recovery_exported,report.recovered_after_forced_stop=true,true
     elseif mode=='live' then
         report.phase='draft'
         local notes=open(true)
@@ -638,6 +651,7 @@ local ok,reason=pcall(function()
         deletions=draft_list(delete_notebook)
         expect(deletions.item_table[1].text:find(tr('Thought deletion request'),1,true))
         select_draft(delete_notebook,deletions);shot('deletion-reopen')
+        expect(not delete_notebook.editor.dialog.button_table:getButtonById('export_thought_draft'))
         tap(delete_notebook,'discard_thought_deletion');notice(delete_notebook)
         expect(#journal:drafts()==1 and journal:drafts()[1].content==edited_pending_text
             and journal:read().phase=='pending' and state().posts==5 and state().requests==reads)

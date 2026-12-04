@@ -2,6 +2,7 @@
 local M = {}
 local LIMIT = 12
 local snapshots = setmetatable({}, {__mode="k"})
+local document_entries = setmetatable({}, {__mode="k"})
 local verified = setmetatable({}, {__mode="k"})
 
 local function key(host)
@@ -81,6 +82,11 @@ local function current_stamp(row, recheck)
     end
 end
 
+-- Other explicit device shortcuts use the same path, file identity and bounded content sample.
+function M.file_stamp(record)
+    if valid(record) then return current_stamp(record, true) end
+end
+
 function M.list(host)
     local result = {}
     for i, row in ipairs(saved(host)) do result[i] = snapshot(host, row) end
@@ -91,7 +97,27 @@ function M.matches_entry(host, expected)
     return entry_index(host, saved(host), expected) ~= nil
 end
 
+-- Keep the identity captured at open even when the reader removes its history entry.
+function M.current_entry(host)
+    local document = host.ui and host.ui.document
+    if not document or document ~= host._device_epub_document then return end
+    local row = document_entries[document]
+    if not row or row.path ~= document.file then return end
+    local copy = snapshot(host, row)
+    snapshots[copy].document = document
+    return copy
+end
+
 function M.entry_stamp(host, expected)
+    local proof = snapshots[expected]
+    if proof and proof.document then
+        local document = host.ui and host.ui.document
+        if document == proof.document and document == host._device_epub_document
+            and document_entries[document] == proof.row and same(host, proof.row, expected) then
+            return current_stamp(proof.row, true)
+        end
+        return
+    end
     local rows = saved(host)
     local i = entry_index(host, rows, expected)
     if i then return current_stamp(rows[i], true) end
@@ -156,6 +182,7 @@ function M.remember(host, path, stamp)
             -- An explicit file-picker open can intentionally select a replacement.
             -- Some devices report file times only to the nearest second.
             if row.title == title and current_stamp(row, true) == current then
+                document_entries[document] = row
                 if i == 1 and not hidden then return end
                 entry = row
             end
@@ -169,6 +196,7 @@ function M.remember(host, path, stamp)
         entry = {path=path, stamp=current, title=title, checksum=checksum}
         verified[entry] = {stamp=current, checksum=checksum}
     end
+    document_entries[document] = entry
     table.insert(rows, 1, entry)
     if #rows > LIMIT then table.remove(rows) end
     store(host, rows)

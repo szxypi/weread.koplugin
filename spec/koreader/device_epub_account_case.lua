@@ -36,6 +36,14 @@ return function(stage, path, host, Reader, FM, UI, pump, invoke_menu, open_picke
     local managed = opened(nil)
     assert(managed.weread:detectWeReadBook() == id and managed.weread._native_account_location.allowed)
     if stage == 'managed-switch' then
+        assert(managed.weread:onShowWeReadQuickMenu())
+        local quick
+        pump(function()
+            quick = UI:getTopmostVisibleWidget()
+            return quick and quick.getButtonById and quick:getButtonById('local_marks')
+        end,'managed reader quick actions did not open')
+        assert(not quick:getButtonById('device_read_later'), 'managed EPUB offered a device-only list shortcut')
+        UI:close(quick)
         dofile(assert(arg[0]:match('^(.*)/'))..'/local_mark_search_case.lua')(managed, UI, pump)
         next_page(managed)
         managed:onFlushSettings()

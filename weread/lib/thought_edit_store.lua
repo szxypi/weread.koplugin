@@ -314,6 +314,15 @@ function M:draft(key)
         return value
     end)
 end
+-- Recheck a displayed thought at publication without loading the text into the UI thread.
+function M:matches_text_draft(draft)
+    if self.marks or type(draft)~='table' or not Contract.hash(draft.draft_key) or not token(draft.token)
+        or (draft.operation~='edit' and draft.operation~='create') then return false end
+    return read_local(self,self.draft_table,function(db)
+        return statement(db,'SELECT 1 FROM thought_drafts WHERE draft_key=? AND token=? AND operation=? AND book_id=?',
+            draft.draft_key,draft.token,draft.operation,draft.book_id)~=nil
+    end,false)==true
+end
 function M:delete_draft(draft)
     if type(draft)~='table' or not Contract.hash(draft.draft_key) or not token(draft.token) then return false end
     return run(self,function(db,account)

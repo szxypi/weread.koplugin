@@ -291,10 +291,12 @@ plugin:showBookMenu(response.books[1])
 UIManager:forceRePaint()
 Screen:shot(evidence .. "/detail-similar-action.png")
 local detail = plugin._book_detail_view
+dofile(popup_fixtures..'read_later_actions_case.lua')(plugin,nil,detail,'detail',response.books[1])
 press(detail, "Similar books")
 flush_tasks()
 assert(plugin.discovery_state.kind == "similar" and #plugin.discovery_state.books == 20
     and plugin.discovery_state.book_id == response.books[1].bookId and plugin._book_detail_view == nil)
+dofile(popup_fixtures..'read_later_actions_case.lua')(plugin,held_book,nil,'bookstore')
 local session = plugin.discovery_state.session_id
 paint("store-similar")
 press(plugin.shelf_view, "Next batch")
@@ -797,6 +799,7 @@ local preserved = plugin.settings:get("books", {})[seed_id]
 assert(preserved.progress == 83 and preserved.chapter_uid == 99 and preserved.pending_upload_position.percent == 83,
     "display refresh changed the reader's sync position")
 paint("shelf-progress")
+dofile(popup_fixtures..'read_later_actions_case.lua')(plugin,held_book,nil,'bookshelf')
 local shelf_owner=held_book('Shelf status')
 local status=assert(plugin._shelf_state_menu, 'book hold did not open shelf status')
 assert(shelf_owner._shelf_popup==status, 'shelf did not own the status menu')
@@ -954,6 +957,7 @@ plugin:showHome()
 assert(plugin.shelf_view.books[1]._shelf_progress == 83, "home lost account-bound pending progress")
 paint("home-recent")
 check_book_menu_key()
+dofile(popup_fixtures..'read_later_actions_case.lua')(plugin,held_book,nil,'home')
 local home_owner=held_book('Cancel')
 assert(not home_owner._shelf_popup, 'home cover hold cancel left its menu open')
 home_owner=held_book('Shelf status')

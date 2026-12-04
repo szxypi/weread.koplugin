@@ -29,6 +29,62 @@ function M.change(host,id,module,current,owner,title)
     return require(module).open(host,id,nil,title)
 end
 
+-- Capture the advertised operation. A delayed second tap must never undo the
+-- first tap, or remove a book which was removed and added again elsewhere.
+function M.read_later_action(host,book,current,changed,source_account)
+    local db=host.library_db
+    local dir=host.settings and host.settings.data_dir
+    if not db or not db.accountKey or not dir then return end
+    local Store=require('weread.lib.read_later')
+    local account=Store.account(host)
+    local id=Snapshot.persisted_id(book)
+    if not id or Protocol.is_mp_book(id) then return end
+    source_account=source_account or book._official_profile or db:accountKey()
+    if not account or source_account~=account then return end
+    local function same_book()
+        local owner=require('weread.lib.download_book_record').owner(book)
+        return Snapshot.persisted_id(book)==id and (not owner or owner==account)
+            and (not book._official_profile or book._official_profile==account)
+    end
+    if not same_book() then return end
+    local saved,reason=Store.find_book(host,account,book)
+    if reason=='invalid' then return end
+    local item={}
+    local function bind(before,read_error)
+        item.text=_(before and 'Remove from Read later' or 'Add to Read later')
+        local function activate()
+            if item.callback~=activate or host._weread_suspended or not current()
+                or not host.settings or host.settings.data_dir~=dir or Store.account(host)~=account or not same_book() then return end
+            local result,err
+            if read_error then
+                err=read_error
+            elseif before then
+                result,err=Store.remove(host,before)
+            else
+                result,err=Store.add_book(host,account,book)
+            end
+            if not result then
+                local message=err=='full' and 'Read later is full. Remove a book and try again.'
+                    or err=='stale' and 'Read later has changed. Reopen this book and try again.'
+                    or 'Could not update Read later. Check local storage and try again.'
+                host:showInfo(_(message))
+                return
+            end
+            if changed then
+                if before then bind(nil) else bind(result) end
+                changed(item)
+            else
+                item.callback=nil
+                local message=_(before and 'Removed from Read later.' or 'Added to Read later.')
+                if host.showTransientInfo then host:showTransientInfo(message) else host:showInfo(message) end
+            end
+        end
+        item.callback=activate
+    end
+    bind(saved,reason)
+    return item
+end
+
 local function chapter_source(host,id)
     if not host.settings then return end
     local book,conflict=require('weread.lib.download_book_record').load(host,id)
@@ -83,6 +139,8 @@ function M.open(host,owner,book,current,local_groups,local_pin)
             end)
         end)}})
     end
+    local later=M.read_later_action(host,book,current)
+    if later then buttons[#buttons+1]={{text=later.text,callback=action(later.callback)}} end
     if type(local_groups)=='function' then buttons[#buttons+1]={{text=_('Local groups for this book'),callback=action(local_groups)}} end
     if type(local_pin)=='table' and type(local_pin.callback)=='function' then
         buttons[#buttons+1]={{text=_(local_pin.pinned and 'Remove local pin' or 'Pin on this device'),callback=action(local_pin.callback)}}

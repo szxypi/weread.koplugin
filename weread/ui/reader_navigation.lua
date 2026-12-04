@@ -41,6 +41,12 @@ function M:onShowWeReadBookshelf()
     return true
 end
 
+function M:onShowWeReadReadLater()
+    cancel_pending_note(self)
+    require('weread.ui.read_later').show(self)
+    return true
+end
+
 function M:onShowWeReadUnfinishedDownloads()
     cancel_pending_note(self)
     require('weread.ui.download_library').show_unfinished(self)
@@ -393,6 +399,7 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
         Original=require('weread.lib.personal_original')
         original,original_id,account=Original.current_reader_original(self,file_path)
     end
+    local device_entry = device_epub and require('weread.lib.device_epub_recent').current_entry(self)
     local device_home = self._device_epub_document == document and {
         document = document, account = self.library_db:accountKey(), epoch = search_epoch,
     } or nil
@@ -417,6 +424,11 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
         annotations_visible = annotations_visible,
         close_to_home = close_scope~=nil or device_home~=nil,
     }, {
+        device_read_later = device_entry and require('weread.ui.device_epub').read_later_action(
+            self,device_entry,function()
+                return not self._weread_suspended and valid_reader() and self._device_epub_document==document
+                    and require('ui/uimanager'):getTopmostVisibleWidget()==reader_ui
+            end) or nil,
         on_local_marks = reader_ui.bookmark and require('weread.ui.reader_local_marks').action(self,reader_ui,valid_reader),
         on_saved_chapters = has_saved_chapters and not downloaded_only and show_menu_saved_chapters or nil,
         on_bookshelf = function()

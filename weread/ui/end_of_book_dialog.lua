@@ -192,6 +192,11 @@ function M.show(opts, callbacks)
         table.insert(buttons,row)
     end
 
+    if callbacks.device_read_later then
+        table.insert(buttons, {{id='device_read_later', text=callbacks.device_read_later.text,
+            callback=function() dismiss_then(callbacks.device_read_later.callback) end}})
+    end
+
     if callbacks.on_delayed_screenshot or callbacks.on_reader_display then
         local row={}
         if callbacks.on_reader_display then row[#row+1]={id='reader_display',text=_('Page display'),

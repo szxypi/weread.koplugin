@@ -133,6 +133,9 @@ for key, value in pairs(Menu) do host[key] = value end
 host:onDispatcherRegisterActions()
 expect(registered.weread_show == nil,
     "generic WeRead shortcut action is no longer registered")
+local later_action = registered.weread_read_later
+expect(later_action and later_action.event == "ShowWeReadReadLater" and later_action.general == true,
+    "the Read later gesture is available in the reader and file manager")
 local screenshot_action = registered.weread_delayed_screenshot
 expect(screenshot_action and screenshot_action.event == 'ShowWeReadDelayedScreenshot'
         and screenshot_action.general == true,

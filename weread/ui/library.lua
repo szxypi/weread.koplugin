@@ -1856,7 +1856,24 @@ function M:showOfficialBookRecord(book,account)
     local link=OfficialProfile.book_link(book)
     if link then fields[#fields+1]=link end
     fields[#fields+1]=_('Open cloud books in WeRead. Saved copies are available in Downloads.')
-    self:showInfo(table.concat(fields,'\n\n'))
+    local text=table.concat(fields,'\n\n')
+    local owner=self.shelf_view
+    if not owner then return self:showInfo(text) end
+    local Popup=require('weread.ui.shelf_popup')
+    local scope=require('weread.ui.page_scope').capture(self,owner)
+    local function current() return scope() and OfficialProfile.owns_cache(self,account) end
+    local later=require('weread.ui.book_quick_actions').read_later_action(self,book,current,nil,account)
+    if not later then return self:showInfo(text) end
+    local dialog
+    dialog=ConfirmBox:new{text=text,ok_text=later.text,cancel_text=_('Close'),keep_dialog_open=true,
+        ok_callback=function()
+            if not Popup.current(owner,dialog) or UIManager:getTopmostVisibleWidget()~=dialog then return end
+            Popup.close(owner)
+            later.callback()
+        end,
+        cancel_callback=function() if Popup.current(owner,dialog) then Popup.close(owner) end end,
+    }
+    Popup.show(owner,dialog)
 end
 
 function M:showBookRecord(book, options)
@@ -2087,6 +2104,10 @@ function M:showBookMenu(book, options)
         return true
     end
     local function detail_current() return detail_account and footer_current() or false end
+    local later=Quick.read_later_action(self,book,function()
+        return footer_current() and not view._shelf_popup and UIManager:getTopmostVisibleWidget()==view
+    end,function(action) view:updateActionButton(action) end)
+    if later then actions[#actions+1]=later end
     if member_shortcut then actions[#actions+1]={text=_('Change cloud membership'),callback=self:safeCallback(_('Shelf status'),function()
         Quick.change(self,detail_id,'weread.ui.shelf_membership_write',detail_current)
     end)} end
@@ -4615,6 +4636,9 @@ function M:readFromBookList(book, view, current, cached_only, native_cached)
     local id = ShelfSnapshot.persisted_id(book)
     if not id then return false end
     local function load_book()
+        if cached_only and view._discovery_tab=='read_later' then
+            return require('weread.lib.download_book_record').load(self,id)
+        end
         if cached_only and view._discovery_tab=='downloads' then
             return require('weread.ui.download_library').load_book(self,id)
         end

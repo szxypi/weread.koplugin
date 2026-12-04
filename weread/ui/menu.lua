@@ -61,6 +61,10 @@ function M:onDispatcherRegisterActions()
         title = _("WeRead · Local bookshelf"),
         general = true,
     })
+    Dispatcher:registerAction("weread_read_later", {
+        category = "none", event = "ShowWeReadReadLater",
+        title = _("WeRead · Read later"), general = true,
+    })
     Dispatcher:registerAction("weread_unfinished_downloads", {
         category = "none", event = "ShowWeReadUnfinishedDownloads",
         title = _("WeRead · Unfinished downloads"), general = true,
@@ -131,6 +135,10 @@ function M:getMainMenuItems()
             callback = self:safeCallback(_("Open local EPUB"), function()
                 require("weread.ui.device_epub").open(self)
             end),
+        },
+        {
+            text = _("Read later"),
+            callback = self:safeCallback(_("Read later"), function() self:onShowWeReadReadLater() end),
         },
         {
             text = _("Local reading history"),

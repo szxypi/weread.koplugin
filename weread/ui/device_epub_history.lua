@@ -49,7 +49,7 @@ function M.show(host)
             and item and items[item.index] == item and menu:getPageNumber(item.index) == menu.page
     end
     menu = host:showList(_('Local reading history'), items, nil, {
-        subtitle = _('Tap to resume. Hold for the file path and removal.'),
+        subtitle = _('Tap to resume. Hold for the file path and other actions.'),
         on_choice = function(item)
             if active(item) and UI:getTopmostVisibleWidget() == menu then
                 DeviceEPUB.resume_entry(host, item.record)
@@ -61,8 +61,16 @@ function M.show(host)
     menu.onMenuHold = function(_widget, item)
         if not active(item) or UI:getTopmostVisibleWidget() ~= menu then return true end
         local box
+        local later = DeviceEPUB.read_later_action(host, item.record, function()
+            return active(item) and Recent.matches_entry(host, item.record)
+                and menu.button_dialog == box and UI:getTopmostVisibleWidget() == box
+        end, function()
+            menu.button_dialog = nil
+            UI:close(box)
+        end)
         box = require('ui/widget/confirmbox'):new{
             text = item.record.path:gsub('%c', ' '),
+            other_buttons = later and {{later}},
             ok_text = _('Remove from local reading history'),
             cancel_callback = function() if menu.button_dialog == box then menu.button_dialog = nil end end,
             ok_callback = function()

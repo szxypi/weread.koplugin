@@ -136,6 +136,8 @@ end
 local function detach(ctx)
     if ctx.owner.editor~=ctx then return end
     cancel_autosave(ctx)
+    local background=package.loaded['weread.ui.cached_chapter_open']
+    if background then background.cancel(ctx.host,ctx) end
     ctx.owner.editor=nil;ctx.dialog=nil
     CloudRequest.clear(ctx)
     local slot=ctx.recovery_slot
@@ -434,6 +436,22 @@ show_input=function(ctx,title,input,recovery)
                 ctx.host:showInfo(_(ok and copied~=false and 'Thought text copied.' or 'Could not copy thought text.'))
             end}}
         end
+        rows[2]=rows[2] or {}
+        rows[2][#rows[2]+1]={id='export_thought_draft',text=_('Export draft text (TXT)'),callback=function()
+            if not valid() or not local_current(ctx) or ctx.close_prompt then return end
+            local content=dialog:getInputText()
+            local id,revision=slot.id,slot.revision
+            local function current_text()
+                return valid() and local_current(ctx) and not ctx.close_prompt and ctx.recovery_slot==slot
+                    and slot.active and slot.id==id and slot.revision==revision and dialog:getInputText()==content
+            end
+            local function current_copy()
+                if not id then return true end -- This editor may hold the only copy after a storage failure.
+                local receipts=ctx.journal:recovery_receipts({slot})
+                return recovery_store(ctx):matches(slot) and (not receipts or (receipts[id] or 0)<revision)
+            end
+            require('weread.ui.thought_draft_export').start(ctx,content,current_text,current_copy)
+        end}
     end
     dialog=require('weread.ui.thought_text').input{title=_(title),input=input,
         input_type='text',allow_newline=true,use_available_height=true,buttons=rows,
@@ -812,6 +830,11 @@ local function present_draft(ctx,preview,draft)
             ctx.draft_only=true
             ctx.draft,ctx.operation,ctx.reference_id,ctx.base_hash=draft,draft.operation,draft.reference_id,draft.base_hash
             show_input(ctx,'Edit draft text',draft.content)
+        end},{id='export_thought_draft',text=_('Export draft text (TXT)'),callback=function()
+            if valid() then
+                require('weread.ui.thought_draft_export').start(ctx,draft.content,valid,
+                    function() return ctx.journal:matches_text_draft(draft) end)
+            end
         end}}
     end
     local text=draft.content

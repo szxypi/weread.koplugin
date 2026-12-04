@@ -72,6 +72,13 @@ local function run()
         assert(selected,'EPUB missing from file chooser')
         return picker,selected
     end
+    if stage:match('^later%-account') then
+        dofile(assert(arg[0]:match('^(.*)/'))..'/read_later_account_case.lua')(
+            stage, path, host, Reader, UI, pump, invoke_menu)
+        assert(not require('libs/libkoreader-lfs').attributes(request_marker), 'reading list attempted a network request')
+        print('PASS: device EPUB '..stage..', offline account reading list and exact native location')
+        return
+    end
     if stage=='managed-switch' or stage=='managed-home' then
         dofile(assert(arg[0]:match('^(.*)/'))..'/device_epub_account_case.lua')(
             stage,path,host,Reader,FM,UI,pump,invoke_menu,open_picker)
@@ -80,6 +87,13 @@ local function run()
         return
     end
     unbound(host)
+    if stage:match('^later%-device') then
+        dofile(assert(arg[0]:match('^(.*)/'))..'/read_later_device_case.lua')(
+            stage,path,host,Reader,UI,pump,invoke_menu,open_picker,unbound)
+        assert(not require('libs/libkoreader-lfs').attributes(request_marker),'device reading list attempted a network request')
+        print('PASS: device EPUB '..stage..', offline standalone reading list and document identity')
+        return
+    end
     if stage:match('^marks%-') then
         local picker, item = open_picker(function() invoke_menu(host, 'Open local EPUB') end)
         picker:onMenuSelect(item)
@@ -230,6 +244,7 @@ local function run()
         assert(title_file:write(title))
         assert(title_file:close())
         dofile(assert(arg[0]:match('^(.*)/'))..'/device_epub_chapters_case.lua')(reader,UI,pump)
+        dofile(assert(arg[0]:match('^(.*)/'))..'/read_later_home_case.lua')(reader, UI, pump, invoke_menu)
         for _=1,3 do
             local previous=reader:getCurrentPage()
             reader.rolling:onGotoViewRel(1)

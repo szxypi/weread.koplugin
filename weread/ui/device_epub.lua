@@ -59,10 +59,10 @@ local function open_path(host, target, stamp, current)
     }) ~= false
 end
 
-local function resume(host, expected, matches)
+local function resume(host, expected, matches, entry_stamp)
     local function current(plugin) return matches(plugin, expected) end
     if host._weread_suspended or not host.ui or not current(host) then return false end
-    local stamp = Recent.entry_stamp(host, expected)
+    local stamp = (entry_stamp or Recent.entry_stamp)(host, expected)
     if not stamp then
         host:showInfo(_("This EPUB is no longer available."))
         return false
@@ -73,6 +73,40 @@ end
 
 function M.resume(host, expected) return resume(host, expected, Recent.matches) end
 function M.resume_entry(host, expected) return resume(host, expected, Recent.matches_entry) end
+
+function M.resume_read_later(host, expected)
+    local later = require("weread.lib.read_later")
+    return resume(host, expected, later.contains, later.device_stamp)
+end
+
+function M.read_later_action(host, record, current, dismiss)
+    if not record then return end
+    local later = require("weread.lib.read_later")
+    local saved, reason = later.find_device(host, record.path)
+    local same = saved and saved.checksum == record.checksum and CachedOpen.same_opened_file(saved.stamp, record.stamp)
+    local used = false
+    return {
+        text = _(same and "Remove from Read later" or "Add to Read later"),
+        callback = function()
+            if used or host._weread_suspended or not current() then return end
+            used = true
+            if dismiss then dismiss() end
+            local ok, err
+            if reason then err = reason
+            elseif saved and not same then err = "stale"
+            elseif saved then ok, err = later.remove(host, saved)
+            else ok, err = later.add_device(host, record) end
+            if not ok then
+                local message = err == "unavailable" and "This EPUB is no longer available."
+                    or err == "full" and "Read later is full. Remove a book and try again."
+                    or err == "stale" and "Read later has changed. Reopen this book and try again."
+                    or "Could not update Read later. Check local storage and try again."
+                return host:showInfo(_(message))
+            end
+            host:showTransientInfo(_(same and "Removed from Read later." or "Added to Read later."))
+        end,
+    }
+end
 
 function M.open(host)
     M.cancel(host)

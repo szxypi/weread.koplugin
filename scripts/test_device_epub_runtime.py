@@ -22,6 +22,8 @@ def main():
     parser.add_argument('--candidate', type=Path, required=True)
     parser.add_argument('--source-epub', type=Path, help='use a private test copy of the supplied EPUB')
     group = parser.add_mutually_exclusive_group()
+    group.add_argument('--device-read-later-only', action='store_true', help='verify standalone EPUB reading-list shortcuts after restarting')
+    group.add_argument('--read-later-only', action='store_true', help='run offline reading-list cases with a saved WeRead EPUB')
     group.add_argument('--marks-only', action='store_true', help='verify native marks across two offline restarts')
     group.add_argument('--history-only', action='store_true', help='run the multi-book restart cases')
     args = parser.parse_args()
@@ -57,6 +59,29 @@ def main():
                         print(output.decode(errors='replace')[-3000:])
                     raise AssertionError(f'{width}×{height} {stage}: native EPUB verification failed')
                 print(f'{width}×{height} {results[0].decode()}', flush=True)
+
+            if args.device_read_later_only:
+                for stage in ('later-device-save', 'later-device-history', 'later-device-resume'):
+                    run(stage, epub, env)
+                epub.rename(moved)
+                replacement = make_indexed_book(library)
+                shutil.copyfile(replacement, epub)
+                replacement_digest = digest(epub)
+                run('later-device-replaced', epub, env)
+                run('later-device-removed', epub, env)
+                assert digest(epub) == replacement_digest and digest(moved) == original_digest
+                assert not (profile / 'unexpected-request').exists()
+                continue
+
+            if args.read_later_only:
+                if args.source_epub:
+                    parser.error('--read-later-only uses an indexed synthetic WeRead book')
+                indexed = make_indexed_book(library)
+                before = digest(indexed)
+                for stage in ('later-account-add', 'later-account-reopen', 'later-account-forget', 'later-account-many'):
+                    run(stage, indexed, env)
+                assert digest(indexed) == before and not (profile / 'unexpected-request').exists()
+                continue
 
             if not args.history_only:
                 # These tests write a real KOReader sidecar. Keep the library and the profile

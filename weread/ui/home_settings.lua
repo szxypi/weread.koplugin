@@ -10,7 +10,7 @@ local M = {}
 local section_labels = { status = "Clock and device status", summary = "Reading overview",
     shortcuts = "Home shortcuts", recent = "Recently read" }
 local shortcut_labels = { shelf = "Bookshelf", store = "Bookstore", search = "Search WeRead",
-    profile = "My WeRead", notebooks = "My notebooks", downloads = "Downloaded books", unfinished_downloads = "Unfinished downloads", article = "Resume article",
+    profile = "My WeRead", notebooks = "My notebooks", downloads = "Downloaded books", unfinished_downloads = "Unfinished downloads", read_later = "Read later", article = "Resume article",
     settings = "Quick settings", refresh = "Refresh", offline_changes = "Offline changes", saved_note_search = "Search saved notes" }
 
 function M:homePreferences()
@@ -82,6 +82,7 @@ function M:homeShortcuts(preferences)
         profile = function() self:closeWeReadUI() self:showProfile() end,
         notebooks = function() require('weread.ui.notebook_catalog').show(self) end,
         downloads = function() require('weread.ui.download_library').show(self) end,
+        read_later = function() self:onShowWeReadReadLater() end,
         unfinished_downloads = function() require('weread.ui.download_library').show_unfinished(self) end,
         article = function() require('weread.ui.downloaded_mp_articles').resume_recent(self) end,
         offline_changes = function() require('weread.ui.offline_changes').show(self) end,
@@ -267,6 +268,7 @@ function M:showHomeQuickSettings()
         { text = _('Search options'), callback = function() dismiss() self:showHomeSearchOptions() end },
         { text = _('Open local EPUB'), callback = function() dismiss() require('weread.ui.device_epub').open(self) end },
         { text = _('Downloaded books'), callback = function() dismiss() require('weread.ui.download_library').show(self) end },
+        { text = _('Read later'), callback = function() dismiss() self:onShowWeReadReadLater() end },
         { text = _('Unfinished downloads'), callback = function() dismiss() require('weread.ui.download_library').show_unfinished(self) end },
         { text = _('Continue the last downloaded article'), callback = function()
             dismiss()
