@@ -3,7 +3,7 @@ return function(stage,path,host,Reader,FM,UI,pump,invoke_menu,tr)
     local store = require('weread.lib.favorite_thoughts')
     local function switch_account(id)
         assert(host.settings:update_auth{account={user_vid=id,name='Synthetic'},
-            cookies={wr_vid=id,wr_skey='synthetic-session'}})
+            cookies={wr_vid = id, wr_skey = 'synthetic-session'}})
         host.settings:flush()
         return assert(store.account(host))
     end
